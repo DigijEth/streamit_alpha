@@ -1,0 +1,25 @@
+[package]
+name = "linked-accounts"
+version.workspace = true
+edition.workspace = true
+
+# OAuth account linking (YouTube/Twitch), token storage/refresh, encryption
+# at rest — see PHASE1_DESIGN.md "YouTube & Twitch integration". `youtube`
+# and `twitch` depend on this crate for token access and implement
+# `StreamingAccountService` on top of its `OAuthClient` helper.
+[dependencies]
+api-types = { workspace = true }
+storage = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+
+async-trait = "0.1"
+thiserror = "1"
+
+# OAuth2 client flows for the YouTube/Twitch account linking.
+oauth2 = "4"
+# Encrypting linked account tokens at rest (access_token_enc/refresh_token_enc).
+aes-gcm = "0.10"
+# Decoding LINKED_ACCOUNTS_ENC_KEY.
+base64 = "0.22"

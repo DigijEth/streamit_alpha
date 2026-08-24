@@ -1,0 +1,135 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "streamit_server"
+path = "src/main.rs"
+
+[dependencies]
+api-types = { workspace = true }
+storage = { workspace = true }
+metadata = { workspace = true }
+subtitles = { workspace = true }
+transcode = { workspace = true }
+streaming = { workspace = true }
+media-analysis = { workspace = true }
+media-scanner = { workspace = true }
+linked-accounts = { workspace = true }
+youtube = { workspace = true }
+twitch = { workspace = true }
+plugin-api = { workspace = true }
+config = { workspace = true }
+# TLS identity + fingerprinting. Used here only to answer "what certificate
+# does this server present?" for the admin Devices page's pairing panel
+# (`src/pairing.rs`) — reading/generating the very same
+# `<data_dir>/tls/{cert,key}.pem` pair `net_setup::tls` already serves, so
+# the fingerprint shown to an admin is the one a client actually pins.
+# It is also what formats that SHA-256 the same way a client records a pin —
+# see `routes/network_settings.rs`'s doc comment for why recomputing the hash
+# locally was the wrong call.
+streamit-secure-transport = { workspace = true }
+
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "process"] }
+axum = { version = "0.7", features = ["macros"] }
+tower-http = { version = "0.5", features = ["cors", "trace", "fs"] }
+tower = "0.4"
+
+sea-orm = { version = "1", features = [
+    "sqlx-sqlite",
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+    "macros",
+    "with-uuid",
+    "with-time",
+    "with-json",
+] }
+
+async-trait = "0.1"
+thiserror = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# File-writing layer for the tracing subscriber (see `main.rs`'s `logging`
+# module) — always active, on every launch path (console, tray, and a real
+# SCM service), so nothing becomes undebuggable now that a normal launch no
+# longer has a visible console attached (see `#![windows_subsystem]` below).
+tracing-appender = "0.2"
+
+jsonwebtoken = "9"
+argon2 = "0.5"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+futures = "0.3"
+tokio-stream = "0.1"
+
+# Server self-advertisement via mDNS/DNS-SD ("Bonjour"/zero-conf) — see
+# `src/mdns.rs`.
+mdns-sd = "0.21"
+axum-server = { version = "0.8.0", features = ["tls-rustls"] }
+rcgen = "0.14.9"
+igd-next = { version = "0.17.1", features = ["aio_tokio"] }
+# Explicit direct dependency so we can call `install_default()` on a single,
+# unambiguous `CryptoProvider` at process startup. Other dependencies in the
+# tree (reqwest's `rustls-tls`, axum-server's `tls-rustls`, ...) unify
+# feature flags across the single shared `rustls` version, so both the
+# "ring" and "aws-lc-rs" provider features end up compiled in — rustls 0.23
+# then refuses to pick one automatically (panics on first TLS use, i.e. the
+# first `ServerMode::External` boot) until exactly one is installed
+# explicitly. See `main.rs`'s `install_default_crypto_provider`.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# Extracting the leaf certificate's DER from an operator-supplied
+# `server.tls.cert_path` PEM so it can be fingerprinted (`src/pairing.rs`).
+# Already in the dependency graph via `streamit-secure-transport`; declared
+# directly because Rust's extern-prelude rules mean it can't be `use`d
+# otherwise.
+rustls-pemfile = "2"
+
+# Windows Service Control Manager integration — lets this binary run as a
+# real background service ("StreamItServer") rather than only as a console
+# app. Windows-only: on any other target this dependency (and the `service`
+# module that uses it) is compiled out entirely, and `main()` always takes
+# the normal console-app path. See `src/service.rs`.
+#
+# The tray/GUI dependencies below are grouped here too, for the same
+# Windows-only reason: they back `src/tray.rs`, which only runs on the
+# normal (non-SCM) launch path — see that module's doc comment for why the
+# in-process tray + axum server split lives entirely behind this cfg.
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.7"
+
+# System tray icon + context menu, merged in-process from what was
+# previously the separate `apps/tray` crate (see `src/tray.rs`'s doc
+# comment for the full rationale/history). Same crate/version apps/tray
+# used — actively maintained by the Tauri org (same team behind `muda`,
+# the menu crate it builds on).
+tray-icon = "0.24"
+
+# Minimal win32 event loop to pump window messages for `tray-icon` (tray
+# icons are implemented via a hidden message-only window) — the `winit`-
+# family crate `tray-icon`'s own docs/examples are written against.
+tao = "0.36"
+
+# Opens the web UI URL, the data folder, and the log file with whatever the
+# OS has associated with them (default browser / Explorer / Notepad).
+open = "5"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Compiles/links the Windows PE resources (app icon) declared in
+# `build.rs` — Windows-only build dependency for the same reason the
+# runtime `windows-service`/`tray-icon`/`tao` dependencies above are gated
+# behind `[target.'cfg(windows)']`: on any other host/target this crate
+# builds (e.g. `cargo test` on non-Windows CI, per `main.rs`'s doc comment),
+# `build.rs` itself no-ops before ever touching this dependency, so it never
+# needs `windres`/`llvm-rc` to be present there.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

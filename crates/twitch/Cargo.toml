@@ -1,0 +1,29 @@
+[package]
+name = "twitch"
+version.workspace = true
+edition.workspace = true
+
+# StreamingAccountService impl for Twitch: OAuth2 (id.twitch.tv) + Helix API
+# (search, followed channels, streams, schedule), per PHASE1_DESIGN.md
+# "YouTube & Twitch integration". Depends on linked-accounts (OAuthClient +
+# token storage/decryption) + api-types + reqwest, per the workspace layout's
+# dependency direction note.
+[dependencies]
+api-types = { workspace = true }
+storage = { workspace = true }
+linked-accounts = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+
+async-trait = "0.1"
+thiserror = "1"
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

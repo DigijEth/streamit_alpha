@@ -1,0 +1,16 @@
+// Windows resource script for the streamit_server.exe binary — declares the
+// application icon that build.rs (via the `embed-resource` crate) compiles
+// and links into the PE binary's resources. This is what makes
+// streamit_server.exe show the real StreamIt icon in Explorer, the taskbar,
+// and Alt-Tab, not just in the tray/favicon contexts that are wired up
+// separately (see crates/server/src/tray/icon.rs).
+//
+// Resource ID 1 is arbitrary — Explorer/the shell picks the *first*
+// RT_GROUP_ICON resource in the binary as its "main" icon regardless of ID,
+// and there's only one icon group declared here anyway.
+//
+// The path below is resolved by the resource compiler (windres on the GNU
+// toolchain, llvm-rc on MSVC — see embed-resource's docs) relative to this
+// .rc file's own location, i.e. crates/server/ — so it reaches
+// <repo-root>/branding/streamit.ico.
+1 ICON "../../branding/streamit.ico"

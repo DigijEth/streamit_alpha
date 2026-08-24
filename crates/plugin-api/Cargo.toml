@@ -1,0 +1,60 @@
+[package]
+name = "plugin-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# `ServerPlugin` declares its own admin-UI metadata (kind, settings schema)
+# in the same vocabulary the admin page consumes, so the wire types are the
+# right place for them. No cycle: `api-types` depends on nothing server-side
+# by design.
+api-types = { workspace = true }
+async-trait = "0.1"
+anyhow = "1"
+axum = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json = { workspace = true }
+tracing = "0.1"
+
+# Lock-free hot-swap cell for the rebuildable provider registries/services
+# in `AppState` — see `providers.rs`'s doc comment. Reads (every request)
+# never block a concurrent `reload_providers` swap, and vice versa.
+arc-swap = "1"
+
+# Only need the connection/migration *types* referenced in the ServerPlugin
+# signature (PluginContext::db, ServerPlugin::migrations) — feature set
+# mirrors `storage`'s so the workspace resolves one consistent sea-orm build
+# rather than two divergent feature sets for the same crate.
+sea-orm = { version = "1", default-features = false, features = [
+    "sqlx-sqlite",
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+] }
+sea-orm-migration = { version = "1", default-features = false, features = [
+    "sqlx-sqlite",
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+] }
+
+# Real AppState (see `state.rs`) needs the long-lived service handles every
+# route handler shares — the provider/service crates below, not the
+# job-runner crates (`media-scanner`, `media-analysis`, `transcode`,
+# `streaming`), which `server` calls functionally without needing them
+# threaded through shared state. No cycle: none of these depend back on
+# `plugin-api`.
+storage = { workspace = true }
+metadata = { workspace = true }
+subtitles = { workspace = true }
+linked-accounts = { workspace = true }
+youtube = { workspace = true }
+twitch = { workspace = true }
+
+# Needed for `reload_providers`'s env/config-fallback half of the credential
+# precedence chain (e.g. `AppConfig::youtube`/`AppConfig::twitch`'s
+# client_id/client_secret/redirect_url) — `AppState` now keeps a resolved
+# `AppConfig` around (see `state.rs`) so reload doesn't need one threaded
+# in from outside at call time.
+config = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

@@ -1,0 +1,29 @@
+[package]
+name = "streamit-media-player"
+version.workspace = true
+edition.workspace = true
+
+# StreamIt's own native playback engine: real Rust demux/decode/AV-sync/
+# present logic (this crate), FFI only down at the actual codec math
+# (`ffmpeg-next` -> libavcodec/libavformat/libswscale/libswresample) and
+# platform audio I/O (`cpal`, itself pure Rust bindings to WASAPI/CoreAudio/
+# ALSA — no JS, no browser, no third-party player framework like mpv/VLC
+# sitting in between us and the codecs). Presentation (blitting decoded
+# frames into a window) is intentionally NOT this crate's job — that's
+# platform/windowing-specific and lives in `apps/frontend`'s
+# `pages/watch/native_player.rs`, which just pulls the latest decoded frame
+# out of a `Player` here each tick.
+[dependencies]
+# `non-exhaustive-enums`: we link against a rolling FFmpeg master-track
+# build rather than a tagged release, which periodically adds new
+# pixel-format/side-data/codec-ID variants ahead of any ffmpeg-next release
+# tracking them. This built-in crate feature turns those into a graceful
+# runtime fallback instead of a compile error every time upstream FFmpeg
+# gains one more enum variant.
+ffmpeg-next = { version = "9", features = ["non-exhaustive-enums"] }
+cpal = "0.15"
+ringbuf = "0.4"
+thiserror = "1"
+crossbeam-channel = "0.5"
+
+[dev-dependencies]

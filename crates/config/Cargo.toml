@@ -1,0 +1,16 @@
+[package]
+name = "config"
+version.workspace = true
+edition.workspace = true
+
+# Layered config (file/env), per PHASE1_DESIGN.md's "Key third-party
+# crates": figment. Owns AppConfig (server bind address, storage backend
+# connection string, data directories, JWT secret/ttls) — nothing here talks
+# to a database or a provider API directly; this crate's whole job is
+# producing one resolved AppConfig for `server`'s main.rs to hand out.
+[dependencies]
+serde = { workspace = true }
+figment = { version = "0.10", features = ["toml", "env"] }
+
+[dev-dependencies]
+tempfile = "3"

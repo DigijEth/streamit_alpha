@@ -1,0 +1,32 @@
+[package]
+name = "youtube"
+version.workspace = true
+edition.workspace = true
+
+# StreamingAccountService impl for YouTube: Google OAuth2 (accounts.google.com)
+# + YouTube Data API v3 (search, channels/playlistItems for
+# resolve_channel_latest_upload), per PHASE1_DESIGN.md "YouTube & Twitch
+# integration". Depends on linked-accounts (OAuthClient + token
+# storage/decryption) + api-types + reqwest, per the workspace layout's
+# dependency direction note.
+[dependencies]
+api-types = { workspace = true }
+storage = { workspace = true }
+linked-accounts = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+
+async-trait = "0.1"
+thiserror = "1"
+tracing = "0.1"
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+base64 = "0.22"
+url = "2"

@@ -1,0 +1,43 @@
+[package]
+name = "integration-tests"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Dev-only workspace member: an end-to-end HTTP test harness for the
+# correction workflow described in docs/PHASE1_DESIGN.md's "Verification
+# plan" / "Correction workflow (end to end)" sections. Nothing in the
+# workspace depends on this crate; it exists purely to `cargo test -p
+# integration-tests`.
+#
+# Everything under [dependencies] here is only ever compiled for `cargo
+# test`/`cargo build --tests` on this crate, never pulled into the
+# `streamit-server` binary — the workspace's actual server graph doesn't
+# reference `integration-tests` anywhere. There are no [dev-dependencies]
+# split out separately since this whole crate *is* test code (a lib target
+# would just move the same deps under [dev-dependencies] without changing
+# what gets built for a release of `streamit-server`).
+[dependencies]
+api-types = { workspace = true }
+config = { workspace = true }
+storage = { workspace = true }
+metadata = { workspace = true }
+plugin-api = { workspace = true }
+server = { workspace = true }
+subtitles = { workspace = true }
+# Only for `ConnectionTrait::execute_unprepared` — resetting a shared
+# Postgres database to a clean schema before each run (see
+# `reset_postgres_schema` in tests/correction_workflow.rs). Feature set is
+# additive/unified with `storage`'s across the workspace's one resolved
+# sea-orm version, so this doesn't pull in a second copy.
+sea-orm = { version = "1", default-features = false }
+
+uuid = { workspace = true }
+serde_json = { workspace = true }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+axum = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+async-trait = "0.1"
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

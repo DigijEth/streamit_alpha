@@ -1,0 +1,31 @@
+[package]
+name = "streaming"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+transcode = { workspace = true }
+storage = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+
+tokio = { version = "1", features = [
+    "fs",
+    "process",
+    "sync",
+    "macros",
+    "rt-multi-thread",
+    "time",
+    "io-util",
+] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = "0.7"
+bytes = "1"
+thiserror = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+tempfile = "3"

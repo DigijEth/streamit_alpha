@@ -1,0 +1,25 @@
+# Desktop build config for the `dx` CLI (dioxus-cli 0.7).
+#
+# `dx build --platform desktop` embeds a Windows PE icon resource into the
+# compiled binary on every desktop build (not just `dx bundle` packaging) —
+# confirmed by inspecting `target/dx/frontend/*/windows/.winres/` after a
+# build: dx generates `resource.rc` + `icon.ico` + `resource.lib` itself and
+# links them in, the same artifacts the `embed-resource`/`winres` crates
+# produce, just orchestrated by dx rather than a hand-written build.rs.
+# Without this file, dx falls back to its own bundled placeholder icon
+# (that's what was showing up as "Frontend"'s default icon).
+#
+# Pointing `[bundle].icon` at the real app icon (built in the branding
+# stage) is dx's own convention for supplying that icon, and is what
+# actually lands in the shipped streamit_client.exe's resources — adding a
+# second, hand-rolled winres/embed-resource build.rs on top would just
+# fight this same step (duplicate ICON resource at link time) rather than
+# add anything.
+[bundle]
+icon = ["../../branding/streamit.ico"]
+
+[windows]
+# Explicit single-file override so the desktop (Windows) build's PE icon
+# resource is unambiguous even if `[bundle].icon` above is ever widened
+# with platform-general entries (e.g. .png) for macos/linux packaging later.
+icon_path = "../../branding/streamit.ico"

@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/api-types",
+    "crates/storage",
+    "crates/metadata",
+    "crates/subtitles",
+    "crates/transcode",
+    "crates/streaming",
+    "crates/media-analysis",
+    "crates/streamit-media-player",
+    "crates/streamit-secure-transport",
+    "crates/media-scanner",
+    "crates/linked-accounts",
+    "crates/youtube",
+    "crates/twitch",
+    "crates/plugin-api",
+    "crates/config",
+    "crates/server",
+    "crates/integration-tests",
+    "crates/client-api",
+    "apps/frontend",
+    "apps/tray",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+api-types = { path = "crates/api-types" }
+storage = { path = "crates/storage" }
+metadata = { path = "crates/metadata" }
+subtitles = { path = "crates/subtitles" }
+transcode = { path = "crates/transcode" }
+streaming = { path = "crates/streaming" }
+media-analysis = { path = "crates/media-analysis" }
+media-scanner = { path = "crates/media-scanner" }
+linked-accounts = { path = "crates/linked-accounts" }
+youtube = { path = "crates/youtube" }
+twitch = { path = "crates/twitch" }
+plugin-api = { path = "crates/plugin-api" }
+config = { path = "crates/config" }
+server = { path = "crates/server" }
+client-api = { path = "crates/client-api" }
+streamit-secure-transport = { path = "crates/streamit-secure-transport" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# "js" is only active on wasm32 targets (gated inside uuid/getrandom itself via
+# target cfg) — it supplies a source of randomness there via wasm-bindgen, and
+# is a no-op on native targets. Needed to keep `api-types` wasm32-buildable.
+uuid = { version = "1", features = ["v4", "serde", "js"] }
+time = { version = "0.3", features = ["serde", "serde-well-known", "macros"] }

@@ -1,0 +1,15 @@
+# Intentionally empty of build flags.
+#
+# This file previously set `--cfg=web_sys_unstable_apis` for the
+# wasm32 target, which web-sys requires to expose the WebXR (`Xr*`)
+# bindings. That existed solely for the browser-based "View in XR" stereo
+# player mode, which was deleted when playback became desktop-app-only
+# (see `src/pages/watch/mod.rs`'s doc comment) — native OpenXR via the
+# `openxr` crate replaced it, and needs no unstable web-sys surface.
+#
+# Kept as a file rather than deleted so the reasoning survives: if
+# anything ever needs an unstable web-sys API again, scope the flag to
+# `[target.wasm32-unknown-unknown]` as it was before rather than
+# `[build]`, so native/desktop builds from this directory don't get
+# cache-busted recompiles of shared host-side dependencies for a cfg they
+# never read.

@@ -1,0 +1,36 @@
+# Native desktop client build-time environment — needed to compile
+# `crates/streamit-media-player` (FFI to FFmpeg via `ffmpeg-next`/
+# `ffmpeg-sys-next`) and anything that depends on it (`apps/frontend`'s
+# desktop target). None of this affects the wasm32 web build or the server.
+#
+# Checked in deliberately (unlike the binaries these variables point at,
+# which are NOT checked in — see `dev-tools/README.md`) so every future
+# build on this machine works without re-exporting these by hand. If this
+# repo is ever cloned onto a different machine, `dev-tools/README.md`
+# explains how to populate `~/.streamit-dev-tools/` the same way and these
+# paths will resolve the same regardless of machine, since they're rooted
+# at the user profile, not this repo's own path.
+[env]
+# FFmpeg dev package (headers + import libs + DLLs) that `ffmpeg-sys-next`
+# links against — see `dev-tools/README.md` for exactly which archive this
+# came from and why (must match the FFmpeg version already bundled with the
+# installers, currently n9.0).
+FFMPEG_DIR = { value = "C:/Users/mdavi/.streamit-dev-tools/ffmpeg-n9.0-win64-lgpl-shared", force = false }
+# `bindgen`'s libclang, pinned to 18.1.1 rather than whatever's newest on
+# this machine's PATH (LLVM 22.1.0 as of this writing) — that newer clang
+# has a real struct-layout computation bug when parsing headers for the
+# x86_64-pc-windows-msvc target, which silently emits opaque 1-byte
+# placeholder structs (see `dev-tools/README.md` for the full diagnosis).
+# 18.1.1 is a small (~26MB) standalone `libclang.dll` from the `libclang`
+# PyPI wheel, not the full ~1GB LLVM toolchain — no other LLVM tools needed
+# since `ffmpeg-sys-next`'s bindgen dependency uses the "runtime" (dlopen)
+# loading feature, never a `clang.exe` subprocess.
+LIBCLANG_PATH = { value = "C:/Users/mdavi/.streamit-dev-tools/libclang-18.1.1/libclang-18.1.1.data/platlib/clang/native", force = false }
+# bindgen calls into libclang's C API directly rather than spawning a real
+# `clang.exe`, which means it never gets the MSVC-toolchain auto-detection
+# a real `clang.exe` invocation performs (locating the Visual Studio/
+# Windows SDK install via the registry) — so the actual include paths have
+# to be passed explicitly here, or bindgen can't even parse <stdlib.h>.
+# These specific paths match this machine's VS2022 Professional + Windows
+# 10.0.26100.0 SDK install; see `dev-tools/README.md` if that ever changes.
+BINDGEN_EXTRA_CLANG_ARGS = { value = "--target=x86_64-pc-windows-msvc -isystem \"C:/Program Files/Microsoft Visual Studio/2022/Professional/VC/Tools/MSVC/14.44.35207/include\" -isystem \"C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/ucrt\" -isystem \"C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/um\" -isystem \"C:/Program Files (x86)/Windows Kits/10/Include/10.0.26100.0/shared\"", force = false }

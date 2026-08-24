@@ -1,0 +1,4254 @@
+/* =============================================================================
+   StreamIt — design-system stylesheet
+   =============================================================================
+   Brand: warm graphite ground, amber primary accent, violet secondary accent,
+   one grotesque sans for UI, a monospace treatment for technical/tabular data
+   (durations, timestamps, resolutions, file paths). Dark-first, but every
+   token is declared for both palettes so a theme toggle can be added later
+   without touching a single component rule:
+
+     - bare `:root`                                            → light palette
+     - `@media (prefers-color-scheme: dark)` + `:root:not([data-theme="light"])`
+                                                                 → dark palette
+                                                                   (system default)
+     - `:root[data-theme="dark"]`                               → dark palette
+                                                                   (explicit toggle)
+     - `:root[data-theme="light"]`                              → nothing extra;
+                                                                   falls through
+                                                                   to the bare
+                                                                   `:root` above
+
+   Covers every `class: "..."` in `apps/frontend/src` — nav, buttons, cards/
+   tiles, forms, tables, banners/badges, and the `/watch` player overlays.
+
+   Sections 1-19 are the shared system; 20-25 are per-surface deltas that
+   build on it. A feature section adds only what its own screens need and
+   reuses `.admin-card` / `.form-row` / `.banner*` / `.hint` / `.loading` /
+   `.modal-overlay` rather than restating them, which is why they are safe
+   to read in isolation and why every one of their selectors is prefixed
+   (`strm-`, `apimgmt-`, `plugins-`, `devices-`, `wiz-`, `fr-`, `cs-`).
+
+   Note the two wizards are NOT variants of one another: section 24 styles
+   the browser-hosted wizard that configures a *server*, section 25 the
+   desktop wizard that configures a *client install*. They ask different
+   questions and neither can stand in for the other.
+
+   No hardcoded colours or spacing: everything resolves through the tokens
+   in section 1, so both palettes come for free. The one exception is
+   `color: #fff` on a filled `--color-danger` background, which has no token
+   of its own and follows the existing convention set by `.impersonation-bar`.
+   ========================================================================== */
+
+/* -----------------------------------------------------------------------
+   1. Tokens
+   ----------------------------------------------------------------------- */
+
+:root {
+  /* ---- palette (light) -------------------------------------------- */
+  --color-bg: #F7F5F0;
+  --color-bg-subtle: #EFEBE3;
+  --color-surface: #FFFFFF;
+  --color-surface-raised: #FFFFFF;
+  --color-border: rgba(27, 26, 32, 0.12);
+  --color-border-strong: rgba(27, 26, 32, 0.22);
+
+  --color-text: #1B1A20;
+  --color-text-secondary: rgba(27, 26, 32, 0.68);
+  --color-text-muted: rgba(27, 26, 32, 0.48);
+  --color-text-on-accent: #1B1A20;
+  --color-text-on-secondary: #F7F5F0;
+
+  --color-accent: #C97A12;
+  --color-accent-strong: #A9660D;
+  --color-accent-soft: rgba(201, 122, 18, 0.12);
+
+  --color-secondary: #5A3FD1;
+  --color-secondary-strong: #4A31B3;
+  --color-secondary-soft: rgba(90, 63, 209, 0.10);
+
+  --color-success: #1F8A4C;
+  --color-success-bg: rgba(31, 138, 76, 0.10);
+  --color-warning: #A9660D;
+  --color-warning-bg: rgba(201, 122, 18, 0.12);
+  --color-danger: #B3271E;
+  --color-danger-bg: rgba(179, 39, 30, 0.09);
+
+  --shadow-color: 27, 26, 32;
+  --shadow-sm: 0 1px 2px rgba(var(--shadow-color), 0.08);
+  --shadow-md: 0 4px 16px rgba(var(--shadow-color), 0.10);
+  --shadow-lg: 0 12px 32px rgba(var(--shadow-color), 0.16);
+
+  /* ---- player chrome (always dark — a video canvas stays dark in both
+     themes, same as every streaming app) -------------------------------- */
+  --player-bg: #000000;
+  --player-surface: rgba(20, 20, 22, 0.92);
+  --player-surface-strong: rgba(12, 12, 14, 0.96);
+  --player-fg: #F2F0EA;
+  --player-fg-muted: rgba(242, 240, 234, 0.72);
+  --player-border: rgba(255, 255, 255, 0.16);
+
+  /* ---- type ---------------------------------------------------------- */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, Menlo,
+    monospace;
+
+  --text-xs: 0.75rem;    /* 12px */
+  --text-sm: 0.8125rem;  /* 13px */
+  --text-base: 0.9375rem;/* 15px */
+  --text-md: 1.0625rem;  /* 17px */
+  --text-lg: 1.25rem;    /* 20px */
+  --text-xl: 1.625rem;   /* 26px */
+  --text-2xl: 2.125rem;  /* 34px */
+  --text-3xl: 2.75rem;   /* 44px */
+
+  --leading-tight: 1.15;
+  --leading-snug: 1.35;
+  --leading-normal: 1.55;
+
+  /* ---- spacing scale --------------------------------------------------- */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 2.75rem;
+  --space-8: 4rem;
+
+  /* ---- shape ------------------------------------------------------------ */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  --nav-height: 3.75rem;
+  --content-max: 1440px;
+}
+
+/* System default (no explicit choice) follows the OS into dark mode. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: #0B0B10;
+    --color-bg-subtle: #131318;
+    --color-surface: #15151C;
+    --color-surface-raised: #1B1B24;
+    --color-border: rgba(242, 240, 234, 0.10);
+    --color-border-strong: rgba(242, 240, 234, 0.20);
+
+    --color-text: #F2F0EA;
+    --color-text-secondary: rgba(242, 240, 234, 0.68);
+    --color-text-muted: rgba(242, 240, 234, 0.46);
+    --color-text-on-accent: #17130A;
+    --color-text-on-secondary: #F7F5F0;
+
+    --color-accent: #F2A93B;
+    --color-accent-strong: #F7BE64;
+    --color-accent-soft: rgba(242, 169, 59, 0.14);
+
+    --color-secondary: #8B70FF;
+    --color-secondary-strong: #A493FF;
+    --color-secondary-soft: rgba(139, 112, 255, 0.16);
+
+    --color-success: #4ADE80;
+    --color-success-bg: rgba(74, 222, 128, 0.12);
+    --color-warning: #F2A93B;
+    --color-warning-bg: rgba(242, 169, 59, 0.14);
+    --color-danger: #F2716B;
+    --color-danger-bg: rgba(242, 113, 107, 0.14);
+
+    --shadow-color: 0, 0, 0;
+    --shadow-sm: 0 1px 2px rgba(var(--shadow-color), 0.35);
+    --shadow-md: 0 4px 20px rgba(var(--shadow-color), 0.45);
+    --shadow-lg: 0 16px 40px rgba(var(--shadow-color), 0.55);
+  }
+}
+
+/* Explicit toggle always wins, in either direction. */
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  --color-bg: #0B0B10;
+  --color-bg-subtle: #131318;
+  --color-surface: #15151C;
+  --color-surface-raised: #1B1B24;
+  --color-border: rgba(242, 240, 234, 0.10);
+  --color-border-strong: rgba(242, 240, 234, 0.20);
+
+  --color-text: #F2F0EA;
+  --color-text-secondary: rgba(242, 240, 234, 0.68);
+  --color-text-muted: rgba(242, 240, 234, 0.46);
+  --color-text-on-accent: #17130A;
+  --color-text-on-secondary: #F7F5F0;
+
+  --color-accent: #F2A93B;
+  --color-accent-strong: #F7BE64;
+  --color-accent-soft: rgba(242, 169, 59, 0.14);
+
+  --color-secondary: #8B70FF;
+  --color-secondary-strong: #A493FF;
+  --color-secondary-soft: rgba(139, 112, 255, 0.16);
+
+  --color-success: #4ADE80;
+  --color-success-bg: rgba(74, 222, 128, 0.12);
+  --color-warning: #F2A93B;
+  --color-warning-bg: rgba(242, 169, 59, 0.14);
+  --color-danger: #F2716B;
+  --color-danger-bg: rgba(242, 113, 107, 0.14);
+
+  --shadow-color: 0, 0, 0;
+  --shadow-sm: 0 1px 2px rgba(var(--shadow-color), 0.35);
+  --shadow-md: 0 4px 20px rgba(var(--shadow-color), 0.45);
+  --shadow-lg: 0 16px 40px rgba(var(--shadow-color), 0.55);
+}
+
+/* -----------------------------------------------------------------------
+   2. Reset + base
+   ----------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light dark;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, h4, p, ul, ol, dl, figure {
+  margin: 0;
+}
+
+h1, h2, h3, h4 {
+  font-weight: 700;
+  line-height: var(--leading-tight);
+  letter-spacing: -0.01em;
+}
+
+h1 { font-size: var(--text-2xl); }
+h2 { font-size: var(--text-lg); }
+h3 { font-size: var(--text-md); }
+h4 { font-size: var(--text-base); }
+
+p { color: var(--color-text-secondary); }
+
+a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+a:hover { text-decoration: underline; }
+
+ul, ol { padding-left: 1.2em; }
+
+img {
+  max-width: 100%;
+  display: block;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: 0.1em 0.4em;
+}
+
+button, input, select, textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  appearance: none;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-4);
+  font-weight: 600;
+  line-height: 1.2;
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease, opacity 120ms ease, transform 80ms ease;
+}
+button:hover { border-color: var(--color-accent); color: var(--color-accent); }
+button:active { transform: translateY(1px); }
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Primary submit buttons — the last, unclassed `button[type=submit]` in every
+   auth/setup form, plus the connect/search "go" actions next to a nav input. */
+button[type="submit"] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+button[type="submit"]:hover {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+  color: var(--color-text-on-accent);
+}
+
+input[type="text"],
+input[type="search"],
+input[type="password"],
+input[type="number"],
+input[type="email"],
+select,
+textarea {
+  appearance: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text);
+  min-width: 0;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--color-text-muted);
+}
+textarea {
+  min-height: 6rem;
+  resize: vertical;
+  font-family: var(--font-sans);
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--color-accent);
+  width: 1rem;
+  height: 1rem;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+/* -----------------------------------------------------------------------
+   3. Shared page / status utility classes
+   ----------------------------------------------------------------------- */
+
+.page {
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-5) var(--space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.page > h1 { margin-bottom: calc(var(--space-3) * -1); }
+
+.page-subtitle {
+  color: var(--color-text-secondary);
+  font-size: var(--text-base);
+  margin-top: calc(var(--space-3) * -1);
+}
+
+.page-loading,
+.page-error,
+.page-empty,
+.loading,
+.empty {
+  color: var(--color-text-muted);
+  padding: var(--space-6) 0;
+  text-align: center;
+}
+
+.page-error,
+.error {
+  color: var(--color-danger);
+}
+
+.hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* -----------------------------------------------------------------------
+   4. Top nav + app shell
+   ----------------------------------------------------------------------- */
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg);
+}
+
+.top-nav {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  height: var(--nav-height);
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: 0 var(--space-5);
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.top-nav-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-weight: 800;
+  font-size: var(--text-lg);
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+}
+.top-nav-brand:hover { text-decoration: none; opacity: 0.85; }
+
+.top-nav-brand-mark {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 7px;
+  flex-shrink: 0;
+}
+
+.top-nav-brand-word-accent {
+  color: var(--color-accent);
+}
+
+.top-nav-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex: 1;
+  min-width: 0;
+}
+
+.top-nav-link {
+  color: var(--color-text-secondary);
+  font-weight: 600;
+  font-size: var(--text-sm);
+  padding: var(--space-2) 0;
+  white-space: nowrap;
+}
+.top-nav-link:hover {
+  color: var(--color-text);
+  text-decoration: none;
+}
+.top-nav-link.active,
+.top-nav-link[aria-current="page"] {
+  color: var(--color-accent);
+}
+
+.top-nav-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 1 20rem;
+}
+.top-nav-search input {
+  width: 100%;
+  background: var(--color-bg-subtle);
+  border-color: transparent;
+}
+.top-nav-search button {
+  flex-shrink: 0;
+}
+
+.top-nav-profile {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.top-nav-profile-toggle {
+  background: transparent;
+  border-color: transparent;
+  font-weight: 600;
+  color: var(--color-text);
+  padding: var(--space-2) var(--space-3);
+}
+.top-nav-profile-toggle:hover {
+  background: var(--color-bg-subtle);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+.top-nav-profile-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--space-2));
+  min-width: 11rem;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  z-index: 50;
+}
+
+.top-nav-profile-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text);
+  font-weight: 500;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+}
+.top-nav-profile-menu-item:hover {
+  background: var(--color-bg-subtle);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+.app-shell-content {
+  flex: 1;
+}
+
+/* ---- admin sub-shell ------------------------------------------------- */
+
+.admin-layout {
+  display: grid;
+  grid-template-columns: 14rem 1fr;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-5) var(--space-8);
+  align-items: start;
+}
+
+.admin-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  position: sticky;
+  top: calc(var(--nav-height) + var(--space-5));
+}
+
+.admin-nav a {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+.admin-nav a:hover {
+  background: var(--color-bg-subtle);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.admin-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.admin-content > .page {
+  padding: 0;
+  max-width: none;
+}
+
+/* -----------------------------------------------------------------------
+   5. Cards
+   ----------------------------------------------------------------------- */
+
+.admin-card,
+.connect-card,
+.login-card,
+.setup-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  box-shadow: var(--shadow-sm);
+}
+
+.admin-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.admin-card > h2 { margin-bottom: calc(var(--space-2) * -1); }
+
+.connect-card,
+.login-card,
+.setup-card {
+  max-width: 30rem;
+  margin: var(--space-7) auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.setup-card { max-width: 34rem; }
+
+.connect-subtitle,
+.login-subtitle,
+.setup-subtitle {
+  color: var(--color-text-secondary);
+  margin-top: calc(var(--space-2) * -1);
+}
+
+/* -----------------------------------------------------------------------
+   6. Forms
+   ----------------------------------------------------------------------- */
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.form-row label {
+  font-weight: 600;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.form-row > label:has(input[type="checkbox"]),
+.form-row > label:has(input[type="radio"]) {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 500;
+}
+
+.form-error,
+.form-success {
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.form-error {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
+}
+.form-success {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border: 1px solid color-mix(in srgb, var(--color-success) 35%, transparent);
+}
+
+.connect-form,
+.login-form,
+.setup-form,
+.search-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.connect-form label,
+.login-form label,
+.setup-form label {
+  font-weight: 600;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.connect-form button[type="submit"],
+.login-form button[type="submit"],
+.setup-form button[type="submit"] {
+  margin-top: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+.search-form {
+  flex-direction: row;
+  max-width: 34rem;
+}
+.search-form input { flex: 1; }
+
+/* ---- connect page: discovered-server list ----------------------------- */
+
+.connect-discovered { display: flex; flex-direction: column; gap: var(--space-2); }
+.connect-discovered-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.connect-discovered-row { display: block; }
+.connect-discovered-button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-3);
+  background: var(--color-bg-subtle);
+  border-color: var(--color-border);
+}
+.connect-discovered-button:hover {
+  border-color: var(--color-accent);
+}
+.connect-discovered-name { font-weight: 700; }
+.connect-discovered-address {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+/* ---- login page: "who's watching?" profile picker ---------------------- */
+
+.profile-picker-card { max-width: 40rem; }
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: var(--space-5);
+  margin: var(--space-2) 0;
+}
+
+.profile-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-2);
+  color: var(--color-text);
+  text-align: center;
+}
+.profile-tile:hover,
+.profile-tile:focus-visible {
+  color: var(--color-text);
+  background: var(--color-bg-subtle);
+  border-color: var(--color-border);
+}
+.profile-tile.is-selected {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+.profile-tile:disabled {
+  opacity: 0.6;
+}
+
+.profile-avatar {
+  width: 4.5rem;
+  height: 4.5rem;
+  border-radius: var(--radius-md);
+  background: var(--color-secondary-soft);
+  color: var(--color-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-xl);
+  font-weight: 700;
+}
+
+.profile-name {
+  font-weight: 600;
+  font-size: var(--text-sm);
+  word-break: break-word;
+}
+
+.profile-password-form {
+  border-top: 1px solid var(--color-border);
+  margin-top: var(--space-2);
+  padding-top: var(--space-4);
+}
+.profile-password-form-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.profile-password-form-header button {
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  padding: var(--space-1) 0;
+}
+.profile-password-form-header button:hover {
+  color: var(--color-accent);
+  border-color: transparent;
+}
+
+/* ---- library-management: root-path chip list -------------------------- */
+
+.path-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.path-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.path-item button {
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  padding: var(--space-1) var(--space-2);
+  font-weight: 600;
+  font-size: var(--text-xs);
+}
+.path-item button:hover { color: var(--color-danger); border-color: transparent; }
+
+.path-ul {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+/* -----------------------------------------------------------------------
+   7. Banners + badges
+   ----------------------------------------------------------------------- */
+
+.banner {
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  border: 1px solid transparent;
+}
+.banner-error {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 35%, transparent);
+}
+.banner-ok {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 35%, transparent);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.2em 0.6em;
+  border-radius: var(--radius-full);
+}
+.badge-ok {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+.badge-warn {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+/* -----------------------------------------------------------------------
+   8. Tables
+   ----------------------------------------------------------------------- */
+
+.admin-table,
+.history-table {
+  font-size: var(--text-sm);
+}
+.admin-table th,
+.history-table th {
+  text-align: left;
+  color: var(--color-text-muted);
+  font-weight: 600;
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.admin-table td,
+.history-table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: middle;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.admin-table td:first-child,
+.history-table td:first-child {
+  font-family: var(--font-sans);
+}
+.admin-table tbody tr:hover,
+.history-table tbody tr:hover {
+  background: var(--color-bg-subtle);
+}
+.admin-table input,
+.admin-table select {
+  font-size: var(--text-sm);
+  padding: var(--space-1) var(--space-2);
+}
+.admin-table button,
+.history-table button {
+  font-size: var(--text-xs);
+  padding: var(--space-1) var(--space-2);
+}
+
+.history-value {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scan-history {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.scan-ok { color: var(--color-success); }
+.scan-fail { color: var(--color-danger); }
+/* A scan that completed (HTTP-level success) but found 0 items — distinct
+   from both a normal success and a request-level failure, per
+   `scan_jobs.error`'s "zero items found with no explanation" fix. */
+.scan-warn { color: var(--color-warning); }
+.scan-history-error {
+  color: var(--color-warning);
+  white-space: normal;
+  margin-top: var(--space-1);
+}
+
+/* -----------------------------------------------------------------------
+   9. Poster tiles (shared by home rows / My List / Watched / Abandoned /
+      browse grids / search results)
+   ----------------------------------------------------------------------- */
+
+.browse-grid,
+.item-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: var(--space-4);
+}
+
+.item-tile,
+.grid-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--color-text);
+  border-radius: var(--radius-md);
+}
+.grid-tile:hover { text-decoration: none; }
+
+.item-tile-poster,
+.grid-tile-poster {
+  position: relative;
+  display: block;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-bg-subtle);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 150ms ease, transform 150ms ease;
+}
+.item-tile:hover .item-tile-poster,
+.grid-tile:hover .grid-tile-poster {
+  box-shadow: var(--shadow-lg);
+  transform: translateY(-2px);
+}
+.item-tile-poster img,
+.grid-tile-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.item-tile-poster-placeholder,
+.grid-tile-poster-placeholder,
+.poster-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: var(--space-3);
+  font-weight: 700;
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  background: linear-gradient(160deg, var(--color-secondary-soft), var(--color-accent-soft));
+}
+
+.needs-review-badge {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  padding: 0.2em 0.6em;
+  border-radius: var(--radius-full);
+  backdrop-filter: blur(4px);
+}
+
+.item-tile-title,
+.grid-tile-title {
+  font-weight: 600;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.item-tile-meta,
+.grid-tile-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+.item-tile-year,
+.grid-tile-year,
+.item-tile-date {
+  font-family: var(--font-mono);
+}
+.item-tile-rewatch { color: var(--color-accent); }
+.grid-tile-type {
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.item-tile-action {
+  align-self: flex-start;
+  font-size: var(--text-xs);
+  padding: var(--space-1) var(--space-3);
+  margin-top: var(--space-1);
+}
+
+/* ---- media-tile: the animated/actionable variant used on Home --------- */
+
+.media-tile { position: relative; }
+
+.media-tile-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.media-tile-progress-fill {
+  height: 100%;
+  background: var(--color-accent);
+}
+
+.media-tile-actions {
+  display: flex;
+  gap: var(--space-1);
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.media-tile:hover .media-tile-actions,
+.media-tile:focus-within .media-tile-actions {
+  opacity: 1;
+  transform: translateY(0);
+}
+.media-tile-actions .item-tile-action {
+  margin-top: 0;
+  border-radius: var(--radius-full);
+  width: 1.75rem;
+  height: 1.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.media-tile-action-remove:hover {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+/* -----------------------------------------------------------------------
+   10. Home page
+   ----------------------------------------------------------------------- */
+
+.home-hero {
+  position: relative;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  min-height: 26rem;
+  display: flex;
+  align-items: flex-end;
+  background-color: var(--color-bg-subtle);
+  background-size: cover;
+  background-position: center;
+  color: #F2F0EA;
+  box-shadow: var(--shadow-md);
+}
+.home-hero-empty {
+  min-height: 14rem;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--color-text);
+  background: linear-gradient(160deg, var(--color-secondary-soft), var(--color-accent-soft));
+}
+.home-hero-empty p { color: var(--color-text-secondary); }
+
+.home-hero-content {
+  padding: var(--space-6);
+  max-width: 38rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.home-hero-badge {
+  align-self: flex-start;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(242, 240, 234, 0.8);
+  background: rgba(0, 0, 0, 0.35);
+  padding: 0.25em 0.7em;
+  border-radius: var(--radius-full);
+  margin-bottom: var(--space-1);
+}
+
+.home-hero-title {
+  font-size: var(--text-3xl);
+  color: #F2F0EA;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+}
+
+.home-hero-year {
+  font-family: var(--font-mono);
+  color: rgba(242, 240, 234, 0.75);
+  font-size: var(--text-sm);
+}
+
+.home-hero-overview {
+  color: rgba(242, 240, 234, 0.88);
+  font-size: var(--text-base);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.home-hero-actions {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+.home-hero-play,
+.home-hero-info {
+  padding: var(--space-2) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+}
+.home-hero-play {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+.home-hero-play:hover { background: var(--color-accent-strong); text-decoration: none; }
+.home-hero-info {
+  background: rgba(255, 255, 255, 0.14);
+  color: #F2F0EA;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+.home-hero-info:hover { background: rgba(255, 255, 255, 0.22); text-decoration: none; }
+
+.home-hero-progress {
+  margin-top: var(--space-2);
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.25);
+  overflow: hidden;
+}
+.home-hero-progress-fill {
+  height: 100%;
+  background: var(--color-accent);
+}
+
+.home-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.home-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  transition: opacity 150ms ease;
+}
+.home-row-dragging { opacity: 0.4; }
+
+.home-row-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: grab;
+}
+.home-row-header-pinned { cursor: default; }
+
+.home-row-drag-handle {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.home-row-title {
+  font-size: var(--text-md);
+}
+
+.home-row-scroller {
+  display: flex;
+  gap: var(--space-4);
+  overflow-x: auto;
+  padding: var(--space-1) var(--space-1) var(--space-3);
+  scrollbar-width: thin;
+}
+.home-row-scroller > * {
+  flex: 0 0 11rem;
+}
+
+/* -----------------------------------------------------------------------
+   11. Browse filters
+   ----------------------------------------------------------------------- */
+
+.browse-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.filter-search { flex: 1 1 14rem; }
+.filter-unmatched {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.filter-refresh { margin-left: auto; }
+
+/* -----------------------------------------------------------------------
+   12. Item detail page
+   ----------------------------------------------------------------------- */
+
+.item-header {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12rem 1fr;
+  gap: var(--space-5);
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.item-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+.item-backdrop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.22;
+  mask-image: linear-gradient(180deg, black, transparent);
+}
+
+.item-poster {
+  position: relative;
+  z-index: 1;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-bg-subtle);
+  box-shadow: var(--shadow-md);
+}
+.item-poster img { width: 100%; height: 100%; object-fit: cover; }
+
+.item-meta {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  align-self: end;
+}
+
+.item-subline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.item-year,
+.item-runtime {
+  font-family: var(--font-mono);
+}
+.item-match-status {
+  text-transform: uppercase;
+  font-size: var(--text-xs);
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+.item-locked-badge {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-warning);
+  background: var(--color-warning-bg);
+  padding: 0.15em 0.6em;
+  border-radius: var(--radius-full);
+}
+
+.rewatch-counter {
+  color: var(--color-accent);
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+
+.item-play-button {
+  align-self: flex-start;
+  padding: var(--space-2) var(--space-5);
+  font-weight: 700;
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+.item-play-button:hover {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+  color: var(--color-text-on-accent);
+}
+
+.item-overview {
+  max-width: 46rem;
+  color: var(--color-text-secondary);
+}
+
+/* ---- episodes ---------------------------------------------------------- */
+
+.episode-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.episode-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.shuffle-play-button {
+  background: var(--color-secondary);
+  border-color: var(--color-secondary);
+  color: var(--color-text-on-secondary);
+}
+.shuffle-play-button:hover {
+  background: var(--color-secondary-strong);
+  border-color: var(--color-secondary-strong);
+  color: var(--color-text-on-secondary);
+}
+.hide-watched-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.shuffle-status { color: var(--color-text-muted); font-size: var(--text-sm); }
+
+.season-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-4);
+}
+.season-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.mark-season-watched {
+  font-size: var(--text-xs);
+  padding: var(--space-1) var(--space-3);
+}
+
+.episode-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.episode-row {
+  display: grid;
+  grid-template-columns: 6rem 1fr auto;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+}
+.episode-row:hover { background: var(--color-bg-subtle); }
+
+.episode-thumb {
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--color-bg-subtle);
+}
+.episode-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+.thumb-placeholder.spoiler-guard {
+  font-size: var(--text-lg);
+  background: var(--color-bg-subtle);
+}
+
+.episode-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15em;
+  min-width: 0;
+}
+.episode-index {
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.episode-title {
+  font-weight: 600;
+  font-size: var(--text-sm);
+}
+.rewatch-badge {
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+}
+
+.episode-actions { display: flex; gap: var(--space-2); }
+.episode-play-button,
+.watched-checkmark,
+.mark-watched-circle {
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-full);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-weight: 700;
+}
+.episode-play-button {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+.episode-play-button:hover {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+  color: var(--color-text-on-accent);
+}
+.watched-checkmark {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border-color: transparent;
+}
+.mark-watched-circle {
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+/* -----------------------------------------------------------------------
+   13. Admin-only correction panel
+   ----------------------------------------------------------------------- */
+
+.correction-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  background: var(--color-surface);
+  border: 1px dashed var(--color-secondary);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+}
+.correction-panel > h2 {
+  color: var(--color-secondary);
+}
+.correction-panel section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.item-lock-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.item-lock-hint {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+
+.candidate-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-3);
+}
+
+.candidate-card,
+.candidate-card.selected {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+}
+.candidate-card.selected {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.candidate-poster,
+.candidate-poster-placeholder {
+  flex-shrink: 0;
+  width: 3rem;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--color-bg);
+}
+
+.candidate-info { min-width: 0; flex: 1; }
+.candidate-title {
+  font-weight: 600;
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.candidate-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.candidate-selected-badge {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+.candidate-select {
+  font-size: var(--text-xs);
+  padding: var(--space-1) var(--space-3);
+  white-space: nowrap;
+}
+
+.manual-search form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.manual-source { flex: 0 1 10rem; }
+.manual-query { flex: 1 1 14rem; }
+.manual-year { flex: 0 1 8rem; }
+.manual-results { margin-top: var(--space-3); }
+
+.field-editors {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.field-edit-row {
+  display: grid;
+  grid-template-columns: 8rem 1fr auto auto;
+  align-items: center;
+  gap: var(--space-2);
+}
+.field-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.field-input { width: 100%; }
+.field-lock-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.field-save {
+  font-size: var(--text-xs);
+  padding: var(--space-1) var(--space-3);
+}
+.field-error {
+  grid-column: 1 / -1;
+  color: var(--color-danger);
+  font-size: var(--text-xs);
+}
+
+/* -----------------------------------------------------------------------
+   14. Admin overview / users / linked accounts
+   ----------------------------------------------------------------------- */
+
+.admin-overview-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--space-3);
+}
+.admin-overview-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  color: var(--color-text);
+}
+.admin-overview-tile:hover {
+  border-color: var(--color-accent);
+  text-decoration: none;
+}
+.admin-overview-tile-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-xl);
+  font-weight: 700;
+}
+.admin-overview-tile-label {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* (`.provider-credential-block`/`.provider-lib-block` used to live here for
+   the old `/admin/providers` page. That page was folded into API Management
+   — section 21 — and nothing renders those classes any more, so they are
+   gone rather than left as rules no selector can ever match.) */
+
+.linked-account-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+.linked-account-row:first-of-type {
+  padding-top: 0;
+  border-top: none;
+}
+
+/* -----------------------------------------------------------------------
+   15. Abandoned page
+   ----------------------------------------------------------------------- */
+
+.abandoned-section,
+.in-progress-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.in-progress-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.in-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.in-progress-title { font-weight: 600; }
+
+/* -----------------------------------------------------------------------
+   16. Stats page
+   ----------------------------------------------------------------------- */
+
+.stats-period-picker {
+  display: inline-flex;
+  gap: var(--space-1);
+  background: var(--color-bg-subtle);
+  padding: var(--space-1);
+  border-radius: var(--radius-full);
+  width: fit-content;
+}
+.stats-period-button {
+  background: transparent;
+  border-color: transparent;
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.stats-period-button:hover {
+  background: var(--color-surface);
+  border-color: transparent;
+  color: var(--color-text);
+}
+.stats-period-button.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+.stats-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: var(--space-4);
+}
+.stats-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+}
+.stats-tile-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xl);
+  font-weight: 700;
+  color: var(--color-accent);
+}
+.stats-tile-label {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+
+.stats-rewatch-list ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  color: var(--color-text-secondary);
+}
+
+/* -----------------------------------------------------------------------
+   17. Setup wizard extras
+   ----------------------------------------------------------------------- */
+
+.setup-backend-info,
+.setup-dependencies {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-4);
+}
+
+.setup-deps-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.setup-dep-row {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.setup-dep-name { font-weight: 600; }
+.setup-dep-status {
+  font-weight: 700;
+  font-size: var(--text-sm);
+}
+.setup-dep-status.ok { color: var(--color-success); }
+.setup-dep-status.missing { color: var(--color-danger); }
+.setup-dep-version {
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.setup-dep-guidance {
+  margin-top: var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.setup-dep-guidance-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+/* -----------------------------------------------------------------------
+   18. `/watch` player
+   ----------------------------------------------------------------------- */
+
+.page-watch {
+  max-width: none;
+  padding: 0;
+  gap: 0;
+}
+
+.watch-loading,
+.watch-error {
+  padding: var(--space-8) var(--space-5);
+  text-align: center;
+  color: var(--color-text-muted);
+  max-width: var(--content-max);
+  margin: 0 auto;
+}
+
+.watch-preplay {
+  max-width: 36rem;
+  margin: var(--space-8) auto;
+  padding: 0 var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.watch-preplay button[type="button"] {
+  align-self: flex-start;
+  padding: var(--space-3) var(--space-6);
+}
+
+.watch-incognito-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.watch-player {
+  position: relative;
+  max-width: 1280px;
+  margin: 0 auto;
+  background: var(--player-bg);
+}
+
+.watch-incognito-banner {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--color-danger);
+  color: #fff;
+  font-weight: 700;
+  text-align: center;
+  padding: var(--space-2) var(--space-4);
+  letter-spacing: 0.03em;
+  font-size: var(--text-sm);
+}
+
+.watch-video {
+  width: 100%;
+  display: block;
+  background: var(--player-bg);
+}
+
+/* The desktop native player's video slot is a plain empty `<div>` (mpv/
+   ffmpeg render into a real top-level overlay window layered on top of it —
+   see `native_player.rs`), not a real `<video>` element, so unlike
+   `.watch-video` above it has no intrinsic height of its own to fall back
+   on; without this it collapses to ~0px tall. `--native-video-aspect` is
+   set inline per-file from its probed dimensions (same pattern as
+   `.stereo-crop-left`'s `--stereo-eye-aspect` above), falling back to a
+   generic 16:9 guess before dimensions are known/for files that were never
+   probed. Sizing off `aspect-ratio` (not a fixed height) is also what makes
+   this resize smoothly with the window — its height recomputes from
+   whatever width `.watch-player-native` below gives it on every resize. */
+.watch-video-native-slot {
+  width: 100%;
+  aspect-ratio: var(--native-video-aspect, 16 / 9);
+  min-height: 240px;
+}
+
+/* Desktop native player only (`mod.rs` adds this alongside the shared
+   `.watch-player` class above, which the wasm32 web player also uses and
+   which is deliberately untouched here). Edge-to-edge width instead of
+   `.watch-player`'s own 1280px cap, vertically centered, so the video (at
+   its default/probed aspect ratio) fills the available window and tracks
+   its size as the window resizes rather than sitting in a fixed-width
+   column. */
+.watch-player-native {
+  width: 100%;
+  max-width: none;
+  min-height: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  /* This element is itself a flex item of `.page` (a plain, un-styled-here
+     flex item of `.app-shell-content { flex: 1 }`, both shared with every
+     other page) — and every one of those ancestors is shrinkable by CSS's
+     default `flex-shrink: 1`. Confirmed empirically (`GetWindowRect` on the
+     real overlay window during live playback, not just theory): when the
+     nav bar + this element's own natural content height together exceed
+     whatever height `.app-shell-content` actually has available, the
+     *whole player* — video and controls both — was getting crushed short
+     rather than the page simply growing taller/scrolling, which is what
+     then starved the aspect-ratio video box below (see that rule's own
+     `flex-shrink` for the matching fix one level down). `flex-shrink: 0`
+     here means this element always gets its full natural height even when
+     its ancestors are tight on room; `.page`'s own overflow (unmodified,
+     shared) already scrolls normally for content taller than the
+     viewport, so nothing is lost — it just doesn't silently shrink to
+     near-nothing anymore. */
+  flex-shrink: 0;
+}
+
+/* Scoped through `.watch-player-native` specifically so this affects only
+   the desktop player's use of the shared `.watch-video-stereo-wrap` class
+   — the wasm32 web player's own (untouched) use of that class, which never
+   sits inside `.watch-player-native`, is completely unaffected. Without
+   this, `.watch-video-stereo-wrap` (a flex item of `.watch-player-native`
+   above, sibling of `.watch-native-controls`) shrinks under the same
+   default `flex-shrink: 1` this file just turned off one level up — and
+   *this* is the shrink that was actually crushing the video area itself:
+   confirmed by measuring the real overlay window's on-screen height during
+   live playback landing on exactly `1` (the `set_bounds` `.max(1)` floor)
+   instead of a real fraction of the window, i.e. the aspect-ratio-driven
+   `.watch-video-native-slot` box inside it was being squeezed to nothing
+   rather than the flex column simply overflowing/scrolling. `flex-shrink:
+   0` here is what actually fixes that: the video area now always renders
+   at its full `aspect-ratio` height regardless of how tight the column's
+   available space is. */
+.watch-player-native > .watch-video-stereo-wrap {
+  flex-shrink: 0;
+}
+
+/* Real OS-level fullscreen (`mod.rs`'s Fullscreen button puts the whole
+   app window itself into borderless fullscreen) — this just makes sure the
+   player fills that fullscreen window edge-to-edge top-to-bottom too,
+   rather than leaving letterboxing from `.page-watch`'s normal padding. */
+.watch-player-native.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  height: 100vh;
+  background: var(--player-bg);
+  /* `overflow-y: auto` remains as a last-resort safety net (see below), but
+     the real fix for "Exit Fullscreen has no way to exit" is the next rule
+     down: letterbox the video area itself instead of ever letting it push
+     the controls bar off-screen in the first place. `overflow-y: auto`
+     alone (this rule's previous, now-superseded, entire fix) only made the
+     controls *reachable by scrolling* — technically not off-screen forever,
+     but nothing about a fixed-position fullscreen video player should
+     require scrolling to find Exit Fullscreen, and a viewer who doesn't
+     think to scroll experiences the exact same "stuck in fullscreen" bug
+     report this was meant to close. */
+  overflow-y: auto;
+}
+
+/* The actual letterboxing fix: inside fullscreen, the video area is a flex
+   item that's allowed to *shrink* (`flex: 1 1 auto; min-height: 0` —
+   overriding `.watch-player-native > .watch-video-stereo-wrap`'s own
+   `flex-shrink: 0` below it in this file, which is exactly right for the
+   normal in-document-flow case but is what let the video claim unbounded
+   height here) and centers its contents, so `.watch-video-native-slot`
+   inside it can be told to fill the *available* height (not the video's
+   full native `aspect-ratio` height) and compute its width from that via
+   `aspect-ratio` instead — i.e. letterboxed to fit above the controls bar,
+   the same way any real fullscreen video player behaves, rather than
+   cropped/scrolled/overflowing. `.watch-native-topbar` and
+   `.watch-native-controls` are the fullscreen column's other two flex items
+   (both `flex: 0 0 auto` further down), so this flex-1 middle row is
+   exactly "whatever height is left after they take theirs" — the row that
+   used to overflow now visibly shrinks first instead. */
+.watch-player-native.fullscreen > .watch-video-stereo-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.watch-player-native.fullscreen .watch-video-native-slot {
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  min-height: 0;
+}
+
+/* Visually-hidden but still screen-reader-reachable — used to keep a real
+   `<label for="...">` on every desktop control-bar `<select>`/slider below
+   (accessible name, clicking the label still focuses the control) without
+   the label text itself taking up space in a control bar this compact.
+   Desktop-native-scoped name (rather than a generic `.sr-only` utility)
+   since this file's CSS-scoping rule says new rules stay out of the shared
+   base styles the wasm32 web player also uses — this class happens not to
+   collide with anything there, but the name says up front it's this
+   player's own. */
+.watch-native-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Conventional top-left "leave the player" affordance (the Netflix
+   reference's back chevron) — an in-flow bar *above* the video rather than
+   floating over it; see the doc comment on this element in `mod.rs` for why
+   (the video area is a real opaque native OS window that swallows clicks
+   under it regardless of DOM z-index/position). Same dark player chrome as
+   `.watch-native-controls` below so it reads as one player, top and
+   bottom. */
+.watch-native-topbar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: var(--space-2) var(--space-4);
+  background: var(--player-surface);
+}
+.watch-back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
+  color: var(--player-fg);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.watch-back-button:hover {
+  background: var(--player-surface-strong);
+}
+.watch-back-icon {
+  font-size: 1.3em;
+  line-height: 1;
+}
+
+/* The control bar itself: scrub bar on its own row, transport controls
+   below it. Dark/semi-transparent player chrome (`--player-surface`,
+   matching the topbar above and the existing `.watch-stereo-controls`/
+   `.watch-xr-controls` pill styling elsewhere in this file), sitting
+   directly under the video rather than floating on it (this file's
+   `.watch-player-native.fullscreen` comment above and `mod.rs`'s own doc
+   comment both explain why floating isn't achievable with this
+   architecture). `flex-shrink: 0` so it keeps its full height in fullscreen
+   mode too — see the letterboxing rule above, which is what actually keeps
+   this row from ever being pushed off-screen now. */
+.watch-native-controls {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-5) var(--space-4);
+  background: var(--player-surface);
+}
+
+/* Restyles the shared `.watch-scrubbar`/`.watch-scrubbar-fill` (defined
+   above, also used by the wasm32 web player's own scrub bar) through this
+   additional desktop-only class rather than editing those shared rules
+   directly, per this file's CSS-scoping convention — taller and with more
+   breathing room than the web player's, plus a draggable-looking thumb
+   (`.watch-scrubbar-thumb`, new, desktop-only, no shared rule to collide
+   with) neither `.watch-scrubbar` alone had. */
+.watch-native-scrub-row {
+  height: 5px;
+  margin: 0 0 var(--space-1);
+  border-radius: var(--radius-full);
+  transition: height 0.1s ease;
+}
+.watch-native-scrub-row:hover {
+  height: 7px;
+}
+.watch-native-scrub-row .watch-scrubbar-fill {
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+}
+.watch-scrubbar-thumb {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.4);
+}
+
+.watch-native-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.watch-native-controls-left,
+.watch-native-controls-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Shared sizing/hover treatment for every icon-glyph button in the bar
+   (play/pause, fullscreen) — a fixed square touch/click target with the
+   glyph centered in it, rather than a raw text `<button>` sized to its own
+   text metrics. */
+.watch-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-full);
+  color: var(--player-fg);
+  font-size: 1.05rem;
+  line-height: 1;
+}
+.watch-icon-button:hover {
+  background: var(--player-surface-strong);
+}
+.watch-playpause-button {
+  font-size: 0.85rem;
+}
+
+.watch-time-display {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--player-fg-muted);
+  white-space: nowrap;
+}
+
+.watch-volume-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.watch-volume-icon {
+  font-size: 1rem;
+  width: 1.5rem;
+  text-align: center;
+  flex-shrink: 0;
+}
+/* `accent-color` (well-supported in the Chromium engine WebView2 embeds)
+   recolors the native range thumb/track to the player's own accent without
+   hand-rolling `::-webkit-slider-thumb` pseudo-elements just for this one
+   compact slider. */
+.watch-volume-slider {
+  width: 5.5rem;
+  accent-color: var(--color-accent);
+}
+
+/* Shared shell for the audio/subtitle/chapter pickers — a small icon glyph
+   (music note / "CC" / a list glyph) prefixed onto an otherwise-plain
+   `<select>`, both sitting in one pill-shaped dark surface so the trio
+   reads as compact "icon-triggered menus" (per this pass's brief) rather
+   than the raw stacked `<label>`+`<select>` pairs this bar used to be.
+   Still real native `<select>` elements underneath — the OS-drawn dropdown
+   they open on click is unaffected by (and unautomatable-via) this file's
+   own CSS, same as any other native form control. */
+.watch-track-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: var(--player-surface-strong);
+  border: 1px solid var(--player-border);
+  border-radius: var(--radius-full);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  height: 2.25rem;
+  flex-shrink: 0;
+}
+.watch-track-picker-icon {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--player-fg-muted);
+  letter-spacing: 0.02em;
+}
+.watch-track-picker select {
+  background: transparent;
+  border: none;
+  color: var(--player-fg);
+  font-size: var(--text-xs);
+  max-width: 8rem;
+}
+
+/* The overlay `<div>` itself is the text node (`mod.rs` renders `{cue}`
+   directly inside it, no wrapping child element) and spans the full video
+   width, so a boxed background belongs on the text via `-webkit-box-decoration-break`
+   (unsupported here would just fall back to one continuous bar, still
+   legible) rather than on a child selector that wouldn't match plain text
+   — kept simple with a text-shadow instead, the same technique broadcast
+   captions have used for decades. */
+.watch-native-subtitle-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--space-4);
+  z-index: 15;
+  text-align: center;
+  pointer-events: none;
+  padding: 0 var(--space-6);
+  color: #fff;
+  font-size: var(--text-md);
+  font-weight: 600;
+  text-shadow:
+    0 0 4px rgba(0, 0, 0, 0.9),
+    0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+/* Wraps <video> unconditionally once a stereo (SBS/HSBS) file is playing;
+   `.stereo-crop-left` is added only in "2D (left eye)" mode. Passthrough
+   (the default) and ordinary 2D content both render this with no extra
+   class, so `.watch-video` behaves exactly as it did before this file's
+   stereo controls existed. */
+.watch-video-stereo-wrap {
+  position: relative;
+  width: 100%;
+}
+.watch-video-stereo-wrap.stereo-crop-left {
+  overflow: hidden;
+  /* Per-eye aspect ratio, set inline per-file from its probed pixel
+     dimensions (see `stereo_mode::stereo_wrap_style`); falls back to a
+     generic widescreen guess when dimensions weren't probed. */
+  aspect-ratio: var(--stereo-eye-aspect, 16 / 9);
+  background: var(--player-bg);
+}
+.watch-video-stereo-wrap.stereo-crop-left .watch-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* Stretches the untouched packed frame to double width, anchored at the
+     wrapper's left edge, so the parent's overflow:hidden clips away
+     everything but the left eye — undistorted given the wrapper's aspect
+     ratio above. No canvas/WebGL involved, just this transform. */
+  transform: scaleX(2);
+  transform-origin: left center;
+}
+
+.watch-stereo-controls {
+  position: absolute;
+  left: var(--space-5);
+  top: var(--space-5);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.watch-stereo-badge {
+  background: var(--player-surface);
+  color: var(--player-fg);
+  border: 1px solid var(--player-border);
+}
+
+.watch-stereo-mode-picker {
+  display: inline-flex;
+  gap: var(--space-1);
+  background: var(--player-surface);
+  border: 1px solid var(--player-border);
+  padding: var(--space-1);
+  border-radius: var(--radius-full);
+}
+.watch-stereo-mode-button {
+  background: transparent;
+  border-color: transparent;
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--player-fg-muted);
+}
+.watch-stereo-mode-button:hover {
+  background: var(--player-surface-strong);
+  border-color: transparent;
+  color: var(--player-fg);
+}
+.watch-stereo-mode-button.active {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+/* "View in XR" — rendered as a sibling of `.watch-stereo-mode-picker`
+   inside the same `.watch-stereo-controls` row, so it inherits that row's
+   position/layout; only ever mounted at all once the XR component's own
+   `navigator.xr` feature-detect confirms support (see `xr_mode.rs`). */
+.watch-xr-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.watch-xr-button {
+  background: transparent;
+  border: 1px solid var(--player-border);
+  border-radius: var(--radius-full);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--player-fg-muted);
+}
+.watch-xr-button:hover {
+  background: var(--player-surface-strong);
+  border-color: var(--color-accent);
+  color: var(--player-fg);
+}
+.watch-xr-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.watch-xr-error {
+  font-size: var(--text-xs);
+  color: var(--color-danger);
+}
+
+/* Flatscreen-side UI shown while an immersive XR session is presenting —
+   the headset itself shows the rendered stereo screen via the session's own
+   compositor, not this; this is just what's left on the 2D page underneath
+   (and the one place a mouse/keyboard user can end the session without a
+   headset's own menu button). */
+.watch-xr-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  text-align: center;
+  padding: var(--space-6);
+}
+.watch-xr-exit-button {
+  padding: var(--space-2) var(--space-5);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+}
+
+.skip-segment-button {
+  position: absolute;
+  right: var(--space-5);
+  bottom: 4.5rem;
+  z-index: 20;
+  padding: var(--space-2) var(--space-4);
+  background: var(--player-surface);
+  color: var(--player-fg);
+  border: 1px solid var(--player-border);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}
+.skip-segment-button:hover {
+  background: var(--player-surface-strong);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.watch-scrubbar {
+  position: relative;
+  height: 8px;
+  margin: var(--space-3) var(--space-5);
+  background: rgba(255, 255, 255, 0.25);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.watch-scrubbar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--color-accent);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.trickplay-preview {
+  position: absolute;
+  bottom: 100%;
+  transform: translateX(-50%);
+  margin-bottom: var(--space-3);
+  pointer-events: none;
+  z-index: 20;
+  background: var(--player-bg);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  box-shadow: var(--shadow-lg);
+}
+.trickplay-preview-image {
+  background-repeat: no-repeat;
+}
+.trickplay-preview-time {
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  padding: 2px 0;
+  background: rgba(0, 0, 0, 0.85);
+  color: var(--player-fg);
+}
+
+.up-next-toast {
+  position: absolute;
+  right: var(--space-5);
+  bottom: 6rem;
+  z-index: 25;
+  width: 20rem;
+  background: var(--player-surface);
+  color: var(--player-fg);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-lg);
+  border: 1px solid var(--player-border);
+}
+.up-next-toast-label {
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--player-fg-muted);
+  margin-bottom: var(--space-1);
+}
+.up-next-toast-title {
+  font-size: var(--text-md);
+  font-weight: 700;
+  margin-bottom: var(--space-3);
+}
+.up-next-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.up-next-toast-play,
+.up-next-toast-cancel {
+  flex: 1;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+.up-next-toast-play {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  border-color: var(--color-accent);
+}
+.up-next-toast-play:hover {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+  color: var(--color-text-on-accent);
+}
+.up-next-toast-cancel {
+  background: transparent;
+  color: var(--player-fg);
+  border: 1px solid rgba(255, 255, 255, 0.4);
+}
+.up-next-toast-cancel:hover {
+  border-color: var(--player-fg);
+  color: var(--player-fg);
+}
+
+/* -----------------------------------------------------------------------
+   19. Responsive
+   ----------------------------------------------------------------------- */
+
+@media (max-width: 900px) {
+  .admin-layout {
+    grid-template-columns: 1fr;
+  }
+  .admin-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .item-header {
+    grid-template-columns: 8rem 1fr;
+    padding: var(--space-4);
+  }
+}
+
+@media (max-width: 700px) {
+  .top-nav {
+    gap: var(--space-3);
+    padding: 0 var(--space-3);
+  }
+  .top-nav-links {
+    display: none;
+  }
+  .top-nav-search {
+    flex: 1;
+  }
+  .home-hero-title { font-size: var(--text-xl); }
+  .episode-row {
+    grid-template-columns: 4.5rem 1fr auto;
+  }
+  .field-edit-row {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+}
+
+/* -----------------------------------------------------------------------
+   19b. Folder browser modal
+
+   The "Browse…" picker, shared verbatim by the admin Libraries page and
+   the server setup wizard's media step (`components/folder_browser.rs`) —
+   which is why it lives in the shared area rather than in either feature's
+   own section below.
+   ----------------------------------------------------------------------- */
+
+.path-input-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+.path-input-row input {
+  flex: 1;
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(var(--shadow-color), 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+  padding: var(--space-5);
+}
+
+.modal {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm), 0 12px 32px rgba(var(--shadow-color), 0.28);
+  padding: var(--space-5);
+  width: 100%;
+  max-width: 32rem;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.folder-browser-path {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace;
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+  background: var(--color-bg-subtle);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.folder-browser-list {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 12rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+}
+
+.folder-browser-entry {
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text);
+  font-weight: 500;
+}
+.folder-browser-entry:hover {
+  background: var(--color-bg-subtle);
+  border-color: var(--color-border);
+}
+.folder-browser-up {
+  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--color-border);
+  border-radius: 0;
+  margin-bottom: var(--space-1);
+}
+
+.folder-browser-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* ---------------------------------------------------------------------
+   20. Admin > Streaming (`strm-`)
+
+   Delivery/quality/audio controls for `pages/admin/streaming.rs`.
+   Builds on the shared `.admin-card` / `.form-row` / `.banner`
+   primitives rather than restating them; `strm-` prefixed throughout.
+   --------------------------------------------------------------------- */
+
+/* Two-up grid for the paired default/maximum quality controls, so a value
+   and its own ceiling sit side by side and the relationship between them is
+   visible without reading the labels. Collapses to one column on narrow
+   viewports rather than squeezing number inputs. */
+.strm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
+@media (max-width: 40rem) {
+  .strm-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.page-admin-streaming .form-row .hint {
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.strm-lang-input {
+  max-width: 18rem;
+  font-family: var(--font-mono);
+}
+
+/* Number + unit suffix, so "kbps" reads as part of the field rather than as
+   another label competing with the row's own. */
+.strm-unit-input {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.strm-unit-input input {
+  max-width: 10rem;
+}
+.strm-unit {
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+/* Why a control is disabled. Distinct from `.hint` (which explains what a
+   control does) — this always means "this is currently doing nothing", so it
+   is warning-toned and never silently blends into the surrounding help text. */
+.strm-inert-note {
+  color: var(--color-warning);
+  background: var(--color-warning-bg);
+  border-left: 2px solid color-mix(in srgb, var(--color-warning) 55%, transparent);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.page-admin-streaming select:disabled,
+.page-admin-streaming input:disabled,
+.page-admin-streaming label:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* The DRM box is informational only — it is deliberately styled as a notice
+   rather than as another settings card, because there is nothing on it to
+   set and it must not read as a feature that could be switched on. */
+.strm-drm-card {
+  border-color: var(--color-border-strong);
+  background: var(--color-bg-subtle);
+  box-shadow: none;
+  gap: var(--space-3);
+}
+.strm-drm-card h2 {
+  font-size: var(--text-md);
+}
+.strm-drm-card p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  max-width: 62ch;
+}
+.strm-drm-card p.strm-drm-lead {
+  color: var(--color-text);
+  font-size: var(--text-base);
+  font-weight: 600;
+}
+
+/* Save bar. Sticks to the bottom of the viewport so the state of the form is
+   reachable from anywhere on a page this long, instead of forcing a scroll to
+   the end to find out whether anything is unsaved. */
+.strm-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) 0;
+  background: linear-gradient(to top, var(--color-bg) 65%, transparent);
+}
+
+.strm-actions-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.strm-save {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+.strm-save:hover:not(:disabled) {
+  background: var(--color-accent-strong);
+}
+.strm-save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+
+/* ---------------------------------------------------------------------
+   21. Admin > API Management (`apimgmt-`)
+
+   Per-provider credential cards and the per-library priority table
+   (`pages/admin/api_management.rs`, which absorbed the former separate
+   Providers and API Keys pages). Reuses `.admin-card`/`.admin-table`.
+   --------------------------------------------------------------------- */
+
+.page-admin-api-management .apimgmt-intro {
+  max-width: 62ch;
+  color: var(--color-text-secondary);
+  margin-bottom: var(--space-4);
+}
+
+/* One card per external service. A single column at every width: each row
+   pairs a long explanation with a wide secret input, so side-by-side cards
+   would squeeze both. */
+.apimgmt-providers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.apimgmt-provider {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-subtle);
+  padding: var(--space-4);
+}
+
+.apimgmt-provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.apimgmt-provider-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.apimgmt-provider-title h3 {
+  margin: 0;
+}
+
+/* The literal `provider_key` the API paths use — shown so an admin reading
+   server logs or curling the endpoint can match what they see there. */
+.apimgmt-provider-key {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  color: var(--color-text-muted);
+}
+
+.apimgmt-purpose {
+  margin: var(--space-3) 0 var(--space-1);
+  max-width: 68ch;
+}
+
+.apimgmt-howto {
+  margin: 0;
+  max-width: 68ch;
+  font-size: 0.9375rem;
+  color: var(--color-text-secondary);
+}
+
+.apimgmt-link {
+  color: var(--color-secondary);
+  /* Sign-up URLs are long; let them break rather than force the card to
+     scroll sideways. */
+  overflow-wrap: anywhere;
+}
+
+.apimgmt-nofields {
+  margin: var(--space-3) 0 0;
+  font-size: 0.9375rem;
+  color: var(--color-text-muted);
+}
+
+/* Status pills: where a credential resolved from, or that a service has no
+   on/off switch at all. Colour alone never carries the meaning — each pill
+   also spells its state out in text. */
+.apimgmt-pill {
+  display: inline-block;
+  padding: 0.125rem var(--space-2);
+  border-radius: var(--radius-full);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.apimgmt-pill-db {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.apimgmt-pill-env {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.apimgmt-pill-unset {
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+}
+
+.apimgmt-pill-always {
+  background: var(--color-secondary-soft);
+  color: var(--color-secondary);
+}
+
+.apimgmt-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.apimgmt-toggle input {
+  cursor: pointer;
+}
+
+.apimgmt-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.apimgmt-field-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.apimgmt-field-head label {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.apimgmt-field-controls {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* The secret input takes the slack; the two buttons stay their own size.
+   `min-width` keeps it from collapsing to nothing once it wraps. */
+.apimgmt-field-controls input {
+  flex: 1 1 18rem;
+  min-width: 12rem;
+  font-family: var(--font-mono);
+}
+
+.apimgmt-field-controls button {
+  flex: 0 0 auto;
+}
+
+.apimgmt-clear {
+  color: var(--color-danger);
+}
+
+.apimgmt-field-error {
+  margin: var(--space-2) 0 0;
+  font-size: 0.875rem;
+  color: var(--color-danger);
+}
+
+.apimgmt-field-ok {
+  margin: var(--space-2) 0 0;
+  font-size: 0.875rem;
+  color: var(--color-success);
+}
+
+/* Per-library source priority. */
+.apimgmt-lib {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.apimgmt-lib:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+  margin-top: 0;
+}
+
+.apimgmt-lib-add {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  flex-wrap: wrap;
+  margin: var(--space-3) 0;
+}
+
+@media (max-width: 40rem) {
+  .apimgmt-provider-head {
+    align-items: flex-start;
+  }
+
+  .apimgmt-field-controls input {
+    flex-basis: 100%;
+  }
+}
+
+
+/* ---------------------------------------------------------------------
+   22. Admin > Apps & Plugins (`plugins-`/`plugin-`)
+
+   `pages/admin/plugins.rs` — the compiled-in plugin list, its
+   settings editors, and the stale-row removal control.
+   --------------------------------------------------------------------- */
+
+.page-admin-plugins {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* The compiled-in explanation. Muted rather than alarming: it describes how
+   the system works, it is not a warning about something being wrong. */
+.plugins-explainer {
+  background: var(--color-bg-subtle);
+  gap: var(--space-3);
+}
+.plugins-explainer p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  max-width: 68ch;
+}
+.plugins-explainer-note {
+  border-left: 2px solid var(--color-border-strong);
+  padding-left: var(--space-3);
+}
+
+.plugins-empty {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+.plugins-empty-card p {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  max-width: 68ch;
+}
+
+/* --- one plugin ------------------------------------------------------- */
+
+.plugin-card {
+  gap: var(--space-3);
+}
+/* A row whose code is gone reads as inert, not as an error — it is a
+   leftover to tidy up, not a failure. */
+.plugin-card-orphaned {
+  border-style: dashed;
+  background: var(--color-bg-subtle);
+}
+
+.plugin-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.plugin-card-head h2 {
+  margin: 0;
+}
+.plugin-card-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.plugin-key {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+.plugin-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.plugin-kind {
+  background: var(--color-bg-subtle);
+  color: var(--color-text-secondary);
+}
+
+.plugin-description {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  max-width: 68ch;
+  margin: 0;
+}
+.plugin-orphan-note {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  max-width: 68ch;
+  margin: 0;
+}
+
+.plugin-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.plugin-toggle {
+  min-width: 7rem;
+}
+/* Destructive, and irreversible for the settings it clears — coloured only
+   at the confirm step so the first click can't be the last one. */
+.plugin-remove-confirm {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #fff;
+}
+
+/* --- settings --------------------------------------------------------- */
+
+.plugin-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+}
+.plugin-settings h3 {
+  margin: 0;
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+}
+.plugin-settings-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  max-width: 68ch;
+}
+.plugin-field-help {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+}
+.plugin-json {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  /* Preserve the operator's own indentation — a settings document is often
+     nested, and soft-wrapping it into a single paragraph would make it
+     unreadable. */
+  white-space: pre;
+  overflow-x: auto;
+  resize: vertical;
+}
+.plugin-save {
+  align-self: flex-start;
+}
+
+
+/* ---------------------------------------------------------------------
+   23. Admin > Devices (`devices-`)
+
+   `pages/admin/devices.rs` — the connected-device list and the
+   "connect a new device" pairing panel (server fingerprint included,
+   offered as an optional out-of-band check, never a required step).
+   --------------------------------------------------------------------- */
+
+.devices-intro {
+  color: var(--color-text-secondary);
+  margin-top: calc(var(--space-3) * -1);
+  max-width: 60ch;
+}
+
+/* ---- "connect a new device" panel ------------------------------------ */
+
+.devices-pairing p {
+  color: var(--color-text-secondary);
+  max-width: 68ch;
+}
+
+/* A definition list rather than a table: these are labelled facts, not
+   rows to compare against each other. Collapses to a single column on
+   narrow viewports so the address never gets squeezed to two characters
+   wide. */
+.devices-pairing-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+  align-items: baseline;
+  margin: 0;
+}
+.devices-pairing-facts dt {
+  color: var(--color-text-muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.devices-pairing-facts dd {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* `user-select: all` so one click selects the whole address — this is a
+   value people retype into another machine by hand, and a partial
+   selection is the classic way that goes wrong. */
+.devices-address {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  align-self: flex-start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.devices-verify {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.devices-verify h3 {
+  font-size: var(--text-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-text-muted);
+  margin: 0;
+}
+
+/* ---- fingerprints ---------------------------------------------------- */
+
+/* 95 characters of colon-separated hex. It has to wrap (a horizontal
+   scrollbar makes character-by-character comparison miserable) but it must
+   wrap only at the colons — `overflow-wrap: anywhere` mid-byte would split
+   a pair across lines and make the two screens look different when they
+   are identical. `break-word` breaks between the existing separators
+   instead. */
+.devices-fingerprint {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+  word-break: break-word;
+  user-select: all;
+}
+
+.devices-fingerprint-server {
+  display: block;
+  background: var(--color-bg-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  font-size: var(--text-sm);
+  max-width: 46ch;
+}
+
+/* ---- device table ---------------------------------------------------- */
+
+/* Seven columns including a 95-character fingerprint: this scrolls inside
+   its own container so the page body never scrolls sideways. */
+.devices-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.devices-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 56rem;
+}
+.devices-table td {
+  vertical-align: top;
+}
+
+.devices-name {
+  font-weight: 600;
+}
+.devices-id,
+.devices-platform {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.devices-when,
+.devices-ip {
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+/* Revoked rows are dimmed but stay legible — they are still the row an
+   admin clicks "Restore access" on, so they must not read as disabled. */
+.devices-row-revoked td {
+  opacity: 0.68;
+}
+.devices-badge-revoked {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  margin-top: var(--space-1);
+}
+
+.devices-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 14rem;
+}
+.devices-confirm {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  max-width: 22ch;
+}
+.devices-actions button.danger {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+  border-color: color-mix(in srgb, var(--color-danger) 35%, transparent);
+}
+
+.devices-empty {
+  color: var(--color-text-secondary);
+  max-width: 60ch;
+}
+
+@media (max-width: 40rem) {
+  .devices-pairing-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+  .devices-pairing-facts dd {
+    margin-bottom: var(--space-3);
+  }
+}
+
+
+/* ---------------------------------------------------------------------
+   24. Server first-run wizard (`wiz-`)
+
+   `pages/setup_wizard.rs`, at `/setup/wizard`. Configures the
+   SERVER. Deliberately reuses `.banner*`, `.hint`, `.loading`,
+   `.modal-overlay` and `.folder-browser-*` from the sections above so
+   the folder picker it shares with the Libraries page is identical in
+   both places.
+   --------------------------------------------------------------------- */
+
+.page-setup-wizard {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-5) var(--space-4);
+}
+
+.wiz-card {
+  width: 100%;
+  max-width: 46rem;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+}
+
+.wiz-card h1 {
+  margin: 0 0 var(--space-2);
+}
+
+/* Lede paragraph under each step heading — the one place the wizard is
+ * allowed to be wordy, so it gets a slightly larger, softer treatment than
+ * body copy to read as explanation rather than as UI chrome. */
+.wiz-lede {
+  color: var(--color-text-muted);
+  line-height: 1.55;
+  margin: 0 0 var(--space-4);
+}
+
+/* --- step rail ------------------------------------------------------- */
+
+.wiz-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: 0;
+}
+
+.wiz-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.wiz-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.wiz-step.is-current {
+  color: var(--color-text);
+  font-weight: 600;
+}
+
+.wiz-step.is-current .wiz-step-num {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+.wiz-step.is-done .wiz-step-num {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+/* --- panels and fields ------------------------------------------------ */
+
+.wiz-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.wiz-panel h2 {
+  margin: 0;
+}
+
+.wiz-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.wiz-field label {
+  font-weight: 600;
+}
+
+/* A checkbox's label is a row, not a stacked field — the box has to sit
+ * next to its text or the association reads as broken. */
+.wiz-field label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 400;
+}
+
+.wiz-field input[type="text"],
+.wiz-field input[type="number"],
+.wiz-field input[type="password"] {
+  width: 100%;
+  max-width: 26rem;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+/* --- media directory slots -------------------------------------------- */
+
+.wiz-media-slot {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-4);
+}
+
+.wiz-media-slot h3 {
+  margin: 0 0 var(--space-1);
+}
+
+.wiz-media-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* A chosen path can be long and has no natural break points on Windows —
+ * let it wrap anywhere rather than pushing the buttons off the card. */
+.wiz-media-path {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+}
+
+.wiz-media-empty {
+  flex: 1 1 16rem;
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.wiz-existing {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+/* --- callouts --------------------------------------------------------- */
+
+.wiz-callout {
+  border: 1px solid var(--color-border);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-bg);
+}
+
+.wiz-callout h3 {
+  margin: 0 0 var(--space-1);
+  font-size: 1rem;
+}
+
+.wiz-callout p {
+  margin: 0 0 var(--space-1);
+  line-height: 1.55;
+  color: var(--color-text-muted);
+}
+
+.wiz-callout p:last-child {
+  margin-bottom: 0;
+}
+
+/* The router/port-forwarding callout. Marked as a caution rather than an
+ * error: nothing has gone wrong, but this is the one thing on the screen
+ * StreamIt genuinely cannot do for the user. */
+.wiz-callout-warn {
+  border-left-color: var(--color-warning);
+}
+
+/* The certificate fingerprint is meant to be compared character by
+ * character against what a client shows, so it gets monospace, generous
+ * tracking, and a break-anywhere wrap rather than a horizontal scroll that
+ * would hide half of it. */
+.wiz-fingerprint {
+  display: block;
+  margin-top: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.wiz-rerun-banner,
+.wiz-restart-banner {
+  border-left: 3px solid var(--color-warning);
+}
+
+/* --- summary ---------------------------------------------------------- */
+
+.wiz-summary {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) 1fr;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.wiz-summary dt {
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.wiz-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* --- provider key rows ------------------------------------------------ */
+
+.wiz-provider {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.wiz-provider h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+/* --- actions ---------------------------------------------------------- */
+
+.wiz-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-2);
+}
+
+/* "Save and continue" is last in the DOM (it is the default action) but the
+ * Back/Skip pair should hug the left edge, so the primary is pushed right
+ * instead of reordering the tab sequence. */
+.wiz-primary {
+  margin-left: auto;
+}
+
+.wiz-skip {
+  background: none;
+  border: 1px solid transparent;
+  color: var(--color-text-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.wiz-skip:hover {
+  color: var(--color-text);
+}
+
+/* Below the fold on a phone the auto-margin push looks like a mistake —
+ * stack the actions and let each one span the card instead. */
+@media (max-width: 32rem) {
+  .wiz-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .wiz-primary {
+    margin-left: 0;
+    order: -1;
+  }
+}
+
+/* The wizard's "re-run setup" entry point on the admin overview page. Lives
+ * here rather than in the overview's own styles because it exists only to
+ * point at this feature. */
+.wiz-rerun-link {
+  display: inline-block;
+  margin-top: var(--space-1);
+}
+
+
+/* ---------------------------------------------------------------------
+   25. Desktop client surfaces (`fr-`/`cs-`)
+
+   The CLIENT-side counterparts, desktop-only and therefore never
+   reached by the wasm admin build: `pages/first_run/` (the wizard that
+   runs before the router mounts — a different wizard from section 24,
+   which configures a server), `pages/client_settings.rs` at
+   `/settings`, and the per-title gear panel in `pages/item_detail/`.
+   Two prefixes, one shared set of `cs-pref-*` controls: the same
+   preferences form renders on all three surfaces.
+   --------------------------------------------------------------------- */
+
+/* --- shared primitives --------------------------------------------------- */
+
+.cs-button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cs-button:hover {
+  border-color: var(--color-accent);
+}
+
+.cs-button-primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+  font-weight: 600;
+}
+
+.cs-button-quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text-muted);
+  text-decoration: underline;
+}
+
+.cs-button-danger {
+  background: transparent;
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.cs-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cs-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.cs-muted {
+  color: var(--color-text-muted);
+}
+
+/* --- the preferences form (shared by all three surfaces) ----------------- */
+
+.cs-prefs-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.cs-pref-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-left: var(--space-3);
+  /* The left rule is the inheritance cue: solid accent when this layer set
+     the value, faint when it is inherited from below. Colour alone would be
+     the only signal otherwise, and the badge text carries the same meaning
+     for anyone who can't see it. */
+  border-left: 3px solid var(--color-accent);
+}
+
+.cs-pref-row.is-inherited {
+  border-left-color: var(--color-border);
+}
+
+.cs-pref-labels {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.cs-pref-label {
+  font-weight: 600;
+}
+
+.cs-pref-select {
+  max-width: 32rem;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.cs-pref-hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+  max-width: 46rem;
+}
+
+.cs-source-badge {
+  padding: 0.1rem var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.cs-source-item,
+.cs-source-client {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+/* --- /settings page ------------------------------------------------------ */
+
+.cs-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  max-width: 60rem;
+}
+
+.cs-page-subtitle {
+  color: var(--color-text-muted);
+  max-width: 46rem;
+}
+
+.cs-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+}
+
+.cs-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.cs-card-heading h2,
+.cs-card h2 {
+  margin: 0;
+}
+
+.cs-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.cs-fact dt {
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.cs-fact dd {
+  margin: 0;
+}
+
+.cs-fingerprint {
+  display: inline-block;
+  /* 95 characters of colon-separated hex: it has to be allowed to wrap, and
+     it has to wrap at the colons rather than mid-byte, or comparing it
+     against the server's own printout by eye stops working. */
+  word-break: break-all;
+  line-height: 1.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.cs-inherit-warning {
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-warning);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 0.9rem;
+}
+
+.cs-override-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cs-override-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.cs-override-row:last-child {
+  border-bottom: none;
+}
+
+.cs-override-title {
+  font-weight: 500;
+}
+
+/* --- per-title gear panel ------------------------------------------------ */
+
+.cs-item-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.cs-gear-button {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cs-gear-button:hover {
+  color: var(--color-text);
+  border-color: var(--color-accent);
+}
+
+/* A title with an override in force reads differently at a glance —
+   otherwise the only way to find out is to open the panel. */
+.cs-gear-button.has-override {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.cs-gear-glyph {
+  font-size: 1.1em;
+  line-height: 1;
+}
+
+.cs-item-prefs-panel {
+  max-width: 46rem;
+}
+
+/* --- first-run wizard ---------------------------------------------------- */
+
+.fr-page {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--space-6) var(--space-4);
+  min-height: 100vh;
+  overflow-y: auto;
+}
+
+.fr-card {
+  width: min(46rem, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-6);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+}
+
+.fr-header h1 {
+  margin: 0 0 var(--space-4);
+}
+
+.fr-steps {
+  display: flex;
+  gap: var(--space-4);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex-wrap: wrap;
+}
+
+.fr-step-pip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: 0.875rem;
+}
+
+.fr-step-number {
+  display: grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+}
+
+.fr-step-pip.is-current {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.fr-step-pip.is-done {
+  color: var(--color-text);
+}
+
+.fr-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.fr-step h2 {
+  margin: 0;
+}
+
+.fr-step-lead {
+  margin: 0;
+  color: var(--color-text-muted);
+  max-width: 42rem;
+}
+
+.fr-step-actions,
+.fr-danger-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.fr-searching {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.fr-server-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fr-server-button {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fr-server-button:hover {
+  border-color: var(--color-accent);
+}
+
+.fr-server-name {
+  font-weight: 600;
+}
+
+.fr-server-address {
+  color: var(--color-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.fr-manual-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fr-manual-form input {
+  padding: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.fr-manual-form button {
+  align-self: flex-start;
+}
+
+/* --- the trust step ------------------------------------------------------ */
+
+.fr-trust-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.fr-trust-card h3 {
+  margin: 0;
+}
+
+.fr-trust-ok {
+  border-left-color: var(--color-success);
+}
+
+.fr-trust-plain {
+  border-left-color: var(--color-border);
+}
+
+/* The one loud thing in this stylesheet, deliberately: a changed server
+   identity is either a reinstall or an interception attempt, and it must not
+   look like the reassuring "remembered this server" card two states away
+   from it. Colour, weight and a full-width tint all say the same thing, so
+   it still reads as an alarm without colour. */
+.fr-trust-danger {
+  border: 2px solid var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 10%, var(--color-surface));
+}
+
+.fr-danger-lead {
+  font-weight: 600;
+  margin: 0;
+}
+
+.fr-danger-reasons {
+  margin: 0;
+  padding-left: var(--space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fr-fingerprint-compare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.fr-fingerprint-compare dt {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.fr-fingerprint-compare dd {
+  margin: 0;
+}
+
+.fr-fingerprint {
+  display: inline-block;
+  word-break: break-all;
+  line-height: 1.6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.fr-fingerprint-bad {
+  color: var(--color-danger);
+  font-weight: 600;
+}
+
+.fr-repin-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  max-width: 34rem;
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+.fr-verify {
+  font-size: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+.fr-verify summary {
+  cursor: pointer;
+}
+
+.fr-skip,
+.fr-back {
+  align-self: flex-start;
+}
+
+/* --- 26. Admin > Streaming: not-yet-enforced caveat ---------------------
+   Marks the settings on that page as advertised defaults rather than
+   server-enforced limits. Uses --color-warning (the real token; see the
+   integration notes about `--color-warn`, which does not exist). */
+.admin-streaming-caveat {
+  border-left: 3px solid var(--color-warning);
+  padding-left: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+/* =============================================================================
+   26. Theme root, theme toggle, and desktop window controls
+   ============================================================================= */
+
+/* The theme wrapper `<div>` that `layout::AppShell` puts around the whole
+   app. Custom properties inherit, so declaring the palette here is
+   equivalent to declaring it on `:root` for everything inside — see
+   `src/theme.rs` for why the attribute can't go on `<html>` (it would need
+   JS, which this project deliberately has none of).
+
+   It paints its own background and fills the viewport on purpose: `<body>`
+   sits *outside* this wrapper and therefore still resolves its own tokens
+   from `:root`, so on a system-dark machine with Light pinned, an
+   unpainted wrapper would leave a dark seam around the app. */
+.theme-root {
+  min-height: 100vh;
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.top-nav-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  margin-right: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full, 999px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-base);
+  line-height: 1;
+  cursor: pointer;
+}
+.top-nav-theme-toggle:hover {
+  border-color: var(--color-border-strong);
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+}
+
+.window-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: var(--space-3);
+}
+
+.window-control-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: 1;
+  cursor: pointer;
+}
+.window-control-button:hover {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+/* The current mode reads as selected rather than merely hovered — these are
+   a three-way state picker, not three independent actions. */
+.window-control-button.active {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+  color: var(--color-accent);
+}

@@ -1,0 +1,12 @@
+/target
+/installer/Output
+/installer/bundled-deps/*.exe
+/installer/bundled-deps/*.dll
+*.log
+data/
+
+# Never committed: local editor/assistant state, and anything carrying
+# credentials.
+.claude/
+.env
+*.env

@@ -1,0 +1,48 @@
+[package]
+name = "tray"
+version.workspace = true
+edition.workspace = true
+
+# A small interactive-desktop-session companion app, NOT the server itself.
+# `crates/server` runs as the real "StreamItServer" Windows Service in
+# Session 0, which cannot show any UI (tray icons included) — see this
+# crate's `src/main.rs` doc comment. This binary just shows a tray icon and
+# drives the service from outside it via the Service Control Manager.
+[[bin]]
+name = "streamit-tray"
+path = "src/main.rs"
+
+[dependencies]
+# Reused so this app resolves the web UI URL / data directory the exact
+# same way `crates/server`'s own `main()` does (see `src/paths.rs`), rather
+# than re-implementing `AppConfig`'s layered file/env resolution.
+config = { workspace = true }
+
+# System tray icon + context menu. Actively maintained by the Tauri org
+# (same team behind `muda`, the menu crate it builds on) and is the
+# current, non-deprecated choice for this — the older `trayicon` and
+# `systray` crates are effectively unmaintained by comparison. Needs a
+# native event loop pumping window messages on Windows (tray icons are
+# implemented via a hidden message-only window), which `tao` provides.
+tray-icon = "0.24"
+
+# Minimal win32 event loop to pump window messages for `tray-icon` (a
+# `winit`-family crate maintained by the same Tauri org as `tray-icon`,
+# so version compatibility between the two is actively kept in sync).
+# `winit` itself would work too, but `tao` is what `tray-icon`'s own docs
+# and examples are written against.
+tao = "0.36"
+
+# Opens the web UI URL, the data folder, and the log file/folder with
+# whatever the OS has associated with them (default browser / Explorer /
+# Notepad) — avoids hand-rolling `ShellExecuteW` calls for three different
+# "open this with the default handler" cases.
+open = "5"
+
+# Client-side Service Control Manager (SCM) access — start/stop/query the
+# "StreamItServer" service. See `src/service_ctl.rs` doc comment for why
+# this was chosen over shelling out to `sc.exe`. Windows-only, matching how
+# `crates/server` itself gates its own (server-side) `windows-service`
+# dependency.
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"

@@ -1,0 +1,151 @@
+[package]
+name = "frontend"
+version.workspace = true
+edition.workspace = true
+
+# The desktop build's actual .exe filename. Named distinctly from the
+# package itself, same split as `crates/server`'s `streamit-server` bin
+# (see that crate's Cargo.toml). Underscore (not hyphen) per the
+# desktop-rename task spec; Cargo accepts either in a bin name.
+#
+# Tried gating this behind two `[[bin]]` targets (one named "frontend"
+# required-features=["web"], one "streamit_client"
+# required-features=["desktop"]) to keep the wasm/web build's own output
+# basename ("frontend_bg.wasm"/"frontend.js") untouched — but `dx` 0.7.10
+# doesn't pick a bin by matching active features against
+# `required-features`; once a crate defines more than one `[[bin]]`, `dx`
+# always asks cargo for `--bin <package-name>` (verified via `dx print
+# client-args --platform desktop`: it requests `--bin frontend` even with
+# `--features desktop` active, which then fails cargo's required-features
+# check). So a per-platform bin name isn't achievable while this crate has
+# multiple bin targets; a single rename is the only combination `dx`'s
+# selection logic actually supports, and it necessarily also renames the
+# wasm-bindgen output to `streamit_client_bg.wasm`/`streamit_client.js` on
+# the web build (see the `[features]` block below and this crate's
+# workflow notes for confirmation nothing in the repo hardcodes the old
+# `frontend_bg.wasm`/`frontend.js` names, so the web asset pipeline itself
+# is otherwise unaffected).
+[[bin]]
+name = "streamit_client"
+path = "src/main.rs"
+
+[dependencies]
+api-types = { workspace = true }
+client-api = { workspace = true }
+dioxus = { version = "0.7.10", features = ["router"] }
+time = { workspace = true }
+serde = { workspace = true }
+# `join!` for firing off independent API calls concurrently instead of
+# awaiting them one at a time inside `use_resource`/`use_effect` bodies
+# (e.g. `pages/admin/overview.rs`, `pages/login.rs`). Already pulled in
+# transitively (dioxus, gloo-net, ...); declared directly here since code
+# can only `use` a crate that's a direct dependency.
+futures = "0.3"
+# Needed by the browse/item-detail pages: `serde_json::Value`/`json!` to build
+# `PatchFieldRequest.value` (direct field edits) and `uuid::Uuid` to key
+# per-item lookup maps (watch state, provider matches) built client-side from
+# `api-types` list responses. Also used by `server_config` (both targets) to
+# (de)serialize the persisted "which server" choice.
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# Deliberately minimal. This used to carry the whole browser-player stack
+# (hls.js interop via wasm-bindgen, blob-URL direct play, and the WebGL2 +
+# WebXR feature set for the browser "View in XR" mode). That player was
+# deleted outright when playback became desktop-app-only — see
+# `pages/watch/mod.rs`'s doc comment — which is what removed the last
+# JavaScript dependency from this project. Don't reintroduce these to make
+# something "work in the browser" without revisiting that decision first.
+#
+# `server_config`'s browser-storage backend for the persisted "which
+# server" choice (localStorage) — the desktop backend uses a plain JSON
+# file instead (`dirs`, below), since there's no filesystem a browser tab
+# can write to.
+gloo-storage = "0.3"
+# Only the panic hook in `main.rs` (`web_sys::console::error_1`), which is
+# what makes a wasm panic visible at all instead of a silent freeze.
+web-sys = { version = "0.3", features = ["console"] }
+
+# --- desktop-only (native) -------------------------------------------------
+# `mdns-sd` browses real LAN mDNS/DNS-SD traffic for
+# `_streamit._tcp.local.` StreamIt servers (`src/discovery.rs`) — a browser
+# sandbox has no API for raw mDNS at all, which is exactly why the web
+# build skips auto-discovery entirely rather than getting a worse version
+# of it (see that module's doc comment). `dirs` locates the per-user config
+# directory `server_config`'s desktop backend writes the chosen server to.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mdns-sd = "0.13"
+dirs = "5"
+# Native player (`pages/watch/native_player.rs`): real Rust code driving
+# `streamit-media-player` (FFI to the C ffmpeg decode stack, no mpv/VLC)
+# embedded directly into a child HWND over the window — no browser, no JS
+# player, no WebXR. The engine hands back decoded BGRA8 frames that this
+# crate blits into that child window itself via GDI (`Win32_Graphics_Gdi`,
+# below); `windows`/`raw-window-handle` are what get us that window's handle
+# from the Dioxus/tao window in the first place.
+# Pinned to match the version `dioxus-desktop`/`tao` already resolve to
+# (verified against `Cargo.lock`) — a second `windows`/`windows-core`
+# version in the dependency graph produced bogus trait-coherence errors on
+# plain handle types like `HWND` that have nothing to do with the actual
+# bug.
+windows = { version = "=0.61.3", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    # `pages/watch/xr_native.rs` — the native OpenXR "View in XR" player
+    # mode's D3D11 graphics binding (`XR_KHR_D3D11_enable` requires the app
+    # supply its own `ID3D11Device`): `Direct3D11`/`Direct3D` for
+    # `D3D11CreateDevice`/`ID3D11Device`/`ID3D11DeviceContext`/
+    # `ID3D11Texture2D` and the feature-level/driver-type enums, `Dxgi`/
+    # `Dxgi_Common` for enumerating the specific adapter OpenXR names via
+    # `adapter_luid` (required on multi-GPU machines — see that file) and
+    # for `DXGI_FORMAT_B8G8R8A8_UNORM`.
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }
+raw-window-handle = "0.6"
+anyhow = "1"
+# Native "View in XR" for physical headsets — real OpenXR (not WebXR; that's
+# browser-only and has no desktop equivalent), driving the actual XR
+# runtime (SteamVR, Oculus, etc.) directly. Stereo frames come from
+# `streamit-media-player`'s decoded output.
+openxr = "0.21"
+streamit-media-player = { path = "../../crates/streamit-media-player" }
+# Position/heartbeat/bounds-sync polling loop for the native player
+# (`native_player.rs`) — the wasm32 player's equivalent loop uses
+# `gloo_timers::future::TimeoutFuture`, which has no native counterpart;
+# `dioxus/desktop` already runs on a tokio runtime under the hood, so this
+# just adds the `time` feature to reach `tokio::time::sleep` directly, and
+# `rt` for `tokio::task::spawn_blocking` — `Player::open`'s stream-open call
+# blocks its calling thread until the decode thread confirms the input
+# opened (unlike the old mpv `loadfile`, which was fire-and-forget), so it's
+# moved off the async executor Dioxus itself renders/handles events on.
+tokio = { version = "1", features = ["time", "rt", "net"] }
+# Trust-on-first-use certificate pinning for the server this client talks to
+# (`src/trust.rs`, the first-run wizard's "Trust this server" step): the pin
+# store, the fingerprint type and the `rustls` verifier all come from the
+# workspace's own transport crate. `tokio-rustls` is here because that step
+# performs one bare TLS handshake of its own — `client-api`'s process-global
+# `reqwest::Client` has no per-server TLS config to hang a `TofuVerifier`
+# off, and the wizard has to establish (or refuse) the pin before any
+# credentials are sent. `tokio-rustls` re-exports `rustls`, so this doesn't
+# add a second path to it. Both are native-only: a browser tab has no socket
+# to hand-shake over and no filesystem to keep a pin store in.
+streamit-secure-transport = { workspace = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[features]
+# `web` and `desktop` select which Dioxus renderer backend main.rs launches
+# with (dioxus's own "web" vs "desktop" feature) — see `docs/FRONTEND_DESIGN.md`'s
+# "Framework: Dioxus" section: one component tree, multiple launch targets.
+# `default = ["web"]` keeps plain `dx build`/`dx serve` (no `--platform` flag)
+# building the web target unchanged; `dx build --platform desktop` passes
+# `--no-default-features --features desktop` itself (dioxus-cli's
+# feature-per-platform convention), so both stay mutually exclusive per build
+# without either needing to be hand-picked here.
+default = ["web"]
+web = ["dioxus/web"]
+desktop = ["dioxus/desktop"]

@@ -1,0 +1,42 @@
+[package]
+name = "client-api"
+version.workspace = true
+edition.workspace = true
+
+# Thin HTTP client wrapping every api-types request/response type for the
+# Dioxus web frontend. Must stay wasm32-unknown-unknown clean (it's the
+# crate `apps/frontend` calls directly from the browser). Verify with:
+#   cargo check --target wasm32-unknown-unknown -p client-api
+# NOTE: `serde` itself is listed alongside the three deps the design doc
+# names (api-types, gloo-net, serde_json) — it's not an extra runtime
+# dependency in practice (serde_json already pulls it in transitively), but
+# Rust's extern-prelude rules mean the `Serialize`/`DeserializeOwned` trait
+# bounds this crate's generic `get_json`/`post_json`/... helpers use can't
+# be named without declaring it directly. No DTOs of this crate's own live
+# here regardless — every request/response type still comes from api-types.
+[dependencies]
+api-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# HTTP transport is target-split: `gloo-net` wraps the browser `fetch` API
+# and only compiles for `wasm32` (the web build); the desktop build is a
+# real native process with no browser to lean on, so it uses `reqwest`
+# instead. Both are wired to the exact same `ApiClient` public API in
+# `client.rs` (`get_json`/`post_json`/...) via two `#[cfg]`-gated `impl`
+# blocks, so every domain module (`items`, `me`, `auth`, ...) is written
+# once and works unmodified on both targets.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+
+# Native-only. `streamit-secure-transport` supplies the trust-on-first-use
+# `rustls::ClientConfig` the desktop client's `reqwest` transport is built
+# with (`src/pinned_tls.rs`) — a StreamIt server's certificate is
+# self-signed, so stock webpki roots would reject every one of them and the
+# only alternative to pinning would be to disable verification outright.
+# Neither this crate nor its dependency is reachable from the `wasm32`
+# build, whose TLS belongs to the browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+streamit-secure-transport = { workspace = true }
+tracing = "0.1"
