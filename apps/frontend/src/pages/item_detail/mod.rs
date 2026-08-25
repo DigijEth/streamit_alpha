@@ -13,6 +13,7 @@
 //!   on desktop this page renders neither the panel nor its "Fix Match"
 //!   toggle button, pure browse-and-play only.
 
+mod actions;
 #[cfg(target_arch = "wasm32")]
 mod correction;
 mod episodes;
@@ -28,6 +29,7 @@ use uuid::Uuid;
 
 use crate::auth::use_auth;
 use crate::playback::{start_playback_and_navigate, use_playback_handoff};
+use actions::ItemActionsMenu;
 #[cfg(target_arch = "wasm32")]
 use correction::CorrectionPanel;
 use episodes::EpisodeSection;
@@ -45,6 +47,13 @@ struct HeaderData {
     backdrop: Option<String>,
     match_status: MatchStatus,
     match_status_label: String,
+    /// Scores from the rating sites, as the matched provider supplied them.
+    /// Empty is the ordinary state for an unmatched title and renders nothing
+    /// rather than an empty row.
+    ratings: Vec<api_types::Rating>,
+    /// How many files hold this title. Duplicates are collapsed in listings,
+    /// so this is what tells the gear menu whether there is a source to pick.
+    source_count: usize,
     locked: bool,
     item_type: MediaItemType,
 }
@@ -54,6 +63,9 @@ pub fn ItemDetailPage(id: String) -> Element {
     let auth = use_auth();
     let nav = use_navigator();
     let handoff = use_playback_handoff();
+    // Which gear-menu entry was chosen. The menu itself only reports a
+    // choice; acting on it belongs here, where the page's own state lives.
+    let mut chosen_action = use_signal(|| None::<String>);
     let mut play_pending = use_signal(|| false);
     let mut play_error = use_signal(|| None::<String>);
 
@@ -111,6 +123,8 @@ pub fn ItemDetailPage(id: String) -> Element {
             backdrop: item.primary_backdrop_path.clone(),
             match_status: item.match_status,
             match_status_label: format!("{:?}", item.match_status),
+            ratings: detail.ratings.clone(),
+            source_count: detail.files.len(),
             locked: item.locked,
             item_type: item.item_type,
         }
@@ -156,6 +170,32 @@ pub fn ItemDetailPage(id: String) -> Element {
                             if header.locked {
                                 span { class: "item-locked-badge", "Locked" }
                             }
+                            if !header.ratings.is_empty() {
+                                div { class: "item-ratings",
+                                    for rating in header.ratings.iter() {
+                                        span {
+                                            class: "item-rating",
+                                            title: "{rating.source.label()}",
+                                            span { class: "item-rating-badge",
+                                                "{rating.source.label()}"
+                                            }
+                                            "{rating.display}"
+                                        }
+                                    }
+                                }
+                            }
+                            // The gear sits on this line deliberately: the
+                            // actions behind it answer "is this the right
+                            // title, and how is it being served?", which is
+                            // the question the match status raises.
+                            ItemActionsMenu {
+                                is_admin: *auth.is_admin.read(),
+                                has_library: true,
+                                sources: header.source_count,
+                                on_action: move |id: &'static str| {
+                                    chosen_action.set(Some(id.to_string()));
+                                },
+                            }
                         }
                         if let Some(count) = rewatch_count {
                             if count > 0 {
@@ -178,7 +218,16 @@ pub fn ItemDetailPage(id: String) -> Element {
                         // (quality cap, audio/subtitle language) are the
                         // ones a viewer reaches for *because* of what just
                         // happened when they pressed Play.
-                        ItemPrefsSection { item_id: id.clone() }
+                        ItemPrefsSection {
+                            item_id: id.clone(),
+                            // Both entries land here: this panel IS the
+                            // per-title transcode configuration, the same
+                            // controls the settings page carries.
+                            open_externally: matches!(
+                                chosen_action.read().as_deref(),
+                                Some("transcode") | Some("audio")
+                            ),
+                        }
                         if let Some(overview) = &header.overview {
                             p { class: "item-overview", "{overview}" }
                         }
@@ -249,14 +298,14 @@ fn CorrectionSection(
 /// carries the other's affordance at all.
 #[cfg(not(target_arch = "wasm32"))]
 #[component]
-fn ItemPrefsSection(item_id: String) -> Element {
-    rsx! { item_prefs::ItemPrefsPanel { item_id } }
+fn ItemPrefsSection(item_id: String, open_externally: bool) -> Element {
+    rsx! { item_prefs::ItemPrefsPanel { item_id, open_externally } }
 }
 
 #[cfg(target_arch = "wasm32")]
 #[component]
-fn ItemPrefsSection(item_id: String) -> Element {
-    let _ = item_id;
+fn ItemPrefsSection(item_id: String, open_externally: bool) -> Element {
+    let _ = (item_id, open_externally);
     rsx! { Fragment {} }
 }
 

@@ -142,6 +142,22 @@ pub enum StereoFormat {
     /// the release name as half-resolution-per-eye — the common Scene/3D-rip
     /// naming convention (`.HSBS.`, `.Half-SBS.`, `.Half.SBS.`).
     Hsbs,
+    /// Over-under: the eyes are stacked VERTICALLY — left on top, right
+    /// beneath. Also called top-and-bottom. Cropping it like a side-by-side
+    /// frame gives each eye half of both images, so it needs a variant of its
+    /// own rather than reusing `Sbs`.
+    Ou,
+    /// Half over-under: same layout as `Ou`, called out by the release name as
+    /// half-resolution-per-eye (`.HOU.`, `.Half-OU.`, `.Half.OU.`).
+    Hou,
+}
+
+impl StereoFormat {
+    /// True when the eyes are stacked vertically, so a player crops by height
+    /// instead of by width.
+    pub fn is_over_under(self) -> bool {
+        matches!(self, StereoFormat::Ou | StereoFormat::Hou)
+    }
 }
 
 /// `linked_accounts.service` — YouTube/Twitch account linking.

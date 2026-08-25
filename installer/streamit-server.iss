@@ -112,7 +112,7 @@
 ; Output installer is written to installer\Output\.
 
 #define MyAppName "StreamIt Media Server"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.6.0"
 #define MyAppPublisher "StreamIt"
 #define MyServerExeName "streamit_server.exe"
 #define MyServiceName "StreamItServer"
@@ -275,93 +275,51 @@ Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidde
 ; SCM service deletion - no separate registry cleanup needed. Clean up any
 ; data/logs the running server wrote next to itself, plus the packaged web
 ; bundle, so nothing lingers post-uninstall.
-Type: filesandordirs; Name: "{app}"
+; ONLY what this installer created. Never "{app}" wholesale: "{app}\data"
+; holds the SQLite database, the user's configured media libraries, their
+; API keys and every setting. Removing it here is what made a reinstall
+; destroy the library, because the old uninstaller also ran on upgrade.
+; Uninstall now leaves the data behind on purpose, so reinstalling comes
+; back to a working setup rather than a blank one.
+Type: filesandordirs; Name: "{app}\web"
 
 [Code]
-// --- Auto-uninstall any previous version before installing this one -------
+// --- In-place upgrade -----------------------------------------------------
 //
-// AppId (see [Setup] above) is a stable per-product GUID, so Inno Setup
-// already treats a repeat install as an in-place upgrade by default (same
-// {app} directory, same entry in "Programs and Features" - no side-by-side
-// duplicate). That default alone still isn't a full "clean slate" though:
-// this version's [Files]/[Icons]/[Run] only ever *add to or overwrite*
-// {app} - they never run the *previous* installed version's own
-// [UninstallRun]/[UninstallDelete] steps first. During this project's
-// active iteration that matters concretely: an older build's
-// [UninstallDelete] might cover a different set of paths, or an older
-// build's service registration might use a binPath/description this
-// version's [Run] block never touches because it assumes "sc create" is
-// starting from nothing. So on top of Inno's built-in upgrade handling,
-// explicitly detect a previously-installed version via the uninstall
-// registry key Inno Setup itself writes on every install
-// (HKLM\...\Uninstall\<AppId>_is1, keyed by the exact AppId above) and run
-// *that older version's own* uninstaller completely silently - which in
-// turn runs whatever that older version's [UninstallRun] (stop/delete the
-// service, taskkill the running exe) and [UninstallDelete] (wipe {app})
-// steps were - before this installer's own [Files]/[Run] section ever
-// touches disk. This is the standard Inno Setup "auto-uninstall previous
-// version" recipe (RegQueryStringValue + Exec of the found
-// UninstallString), not anything StreamIt-specific.
-const
-  // Must match [Setup]'s AppId above exactly - see that section's comment.
-  UninstallRegKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6C2E9C0A-6F0E-4C36-9C7C-2A9E6B7B2D41}_is1';
+// This product deliberately does NOT uninstall the previous version before
+// installing over it. AppId (see [Setup]) is stable, so Inno already treats a
+// repeat install as an upgrade: same {app}, one entry in Programs and
+// Features, files replaced in place.
+//
+// An earlier revision ran the previous version's uninstaller silently from
+// InitializeSetup. That was actively destructive: the old uninstaller removed
+// all of {app}, and {app}\data is where this server keeps its SQLite
+// database, the user's configured media libraries, their API keys and every
+// setting. Upgrading therefore wiped the library and forced a full re-setup
+// on every single build. Do not reintroduce it.
+//
+// What an upgrade actually needs is not deletion but exclusive access to the
+// files being replaced, so the only work done here is releasing the locks.
+// Everything under {app}\data is left exactly as it is.
 
-// Reads the previous version's own UninstallString (the exact command its
-// installer registered to uninstall itself) out of the registry key above.
-// Checks HKLM first (this installer, and any prior version built the same
-// way, both require PrivilegesRequired=admin and so register per-machine
-// under HKLM), falling back to HKCU only in case some other build of this
-// product was ever installed per-user. Returns '' if no previous version is
-// found under either.
-function GetUninstallString(): String;
+// Stops the service and closes any running instance so their executables can
+// be overwritten. Returning '' lets the install proceed; Inno aborts on a
+// non-empty string, which is why failures are ignored here - a service that
+// was never registered, and an app that is not running, are both normal and
+// neither should block an upgrade.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  sUnInstallString: String;
-begin
-  sUnInstallString := '';
-  if not RegQueryStringValue(HKLM, UninstallRegKey, 'UninstallString', sUnInstallString) then
-    RegQueryStringValue(HKCU, UninstallRegKey, 'UninstallString', sUnInstallString);
-  Result := sUnInstallString;
-end;
-
-function IsUpgrade(): Boolean;
-begin
-  Result := (GetUninstallString() <> '');
-end;
-
-// Runs the previous version's own uninstaller (found via GetUninstallString
-// above) fully silently - /VERYSILENT suppresses its wizard UI entirely,
-// /SUPPRESSMSGBOXES auto-answers any message boxes it would otherwise show,
-// /NORESTART stops it from rebooting the machine on our behalf mid-install -
-// and waits (ewWaitUntilTerminated) for it to fully finish before this
-// function returns, so this installer's own [Files]/[Run] steps always run
-// against a filesystem/registry/SCM state the old version has already
-// cleaned up after itself.
-function UninstallOldVersion(): Integer;
-var
-  sUnInstallString: String;
   iResultCode: Integer;
 begin
-  Result := 0;
-  sUnInstallString := GetUninstallString();
-  if sUnInstallString <> '' then
-  begin
-    sUnInstallString := RemoveQuotes(sUnInstallString);
-    if Exec(sUnInstallString, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, iResultCode) then
-      Result := 3
-    else
-      Result := 2;
-  end
-  else
-    Result := 1;
-end;
+  NeedsRestart := False;
 
-function InitializeSetup(): Boolean;
-begin
-  if IsUpgrade() then
-    UninstallOldVersion();
-  // Always proceed with this install regardless of the outcome above - if
-  // no previous version was found, or removing it happened to fail, that's
-  // not a reason to block installing this one (e.g. a corrupted prior
-  // uninstall entry should never be able to brick all future installs).
-  Result := True;
+  // Only meaningful if the optional service task was used on a prior install.
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop {#MyServiceName}', '',
+       SW_HIDE, ewWaitUntilTerminated, iResultCode);
+
+  // The interactive tray/server process holds the exe open.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyServerExeName}', '',
+       SW_HIDE, ewWaitUntilTerminated, iResultCode);
+
+  Result := '';
 end;

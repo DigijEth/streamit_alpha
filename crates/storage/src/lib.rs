@@ -16,7 +16,8 @@ pub use repos::{
     LinkedAccountUpsert, MediaFileRepository, MediaFileSeed, MediaItemRepository, MediaItemSeed,
     MetadataCandidateRepository, MetadataSourceRepository, NetworkOverrides,
     NetworkSettingsRepository, PlaybackSessionRepository,
-    PluginRegistration, PluginRepository, ScanJobRepository, ServerIdentityRepository,
+    PluginRegistration, PluginRepository, RomIdentitySeed, RomRecord, RomRepository,
+    ScanJobRepository, ServerIdentityRepository,
     SettingsRepository, SkipSegmentRepository, StreamingSettingsRepository,
     TrickplaySpriteRepository, UserRepository, WatchStateRepository,
 };

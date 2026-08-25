@@ -51,6 +51,17 @@ pub struct MediaItemDetail {
     pub item: MediaItem,
     pub files: Vec<MediaFile>,
     pub children: Vec<MediaItemSummary>,
+    /// Genres, as the matched provider gave them. Stored in
+    /// `metadata_field_values` like every other provider-supplied field; read
+    /// out here because nothing else surfaced them and a library that groups
+    /// by genre has no other source.
+    #[serde(default)]
+    pub genres: Vec<String>,
+    /// Scores from whichever rating sites the matched provider knows about.
+    /// Empty when nothing matched, or when the providers that did match
+    /// publish no scores — never a zero.
+    #[serde(default)]
+    pub ratings: Vec<crate::Rating>,
 }
 
 /// Lightweight row used in list/browse responses and as a child summary.
@@ -65,6 +76,9 @@ pub struct MediaItemSummary {
     pub year: Option<i32>,
     pub primary_poster_path: Option<String>,
     pub match_status: MatchStatus,
+    /// Genres, so a library view can group by them without a request per row.
+    #[serde(default)]
+    pub genres: Vec<String>,
 }
 
 /// `GET /items/{id}/next` response — autoplay/up-next resolution.

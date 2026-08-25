@@ -74,6 +74,17 @@ pub trait MediaItemRepository {
 
     async fn list_field_values(&self, media_item_id: Uuid)
         -> Result<Vec<metadata_field_values::Model>>;
+
+    /// One named field for many items in a single query.
+    ///
+    /// A library listing needs each item's genres to group by them, and
+    /// asking per item would be one round trip per row — a few hundred
+    /// queries to render one screen. This asks once.
+    async fn list_field_for_items(
+        &self,
+        media_item_ids: &[Uuid],
+        field_name: &str,
+    ) -> Result<Vec<metadata_field_values::Model>>;
     async fn get_field_value(
         &self,
         media_item_id: Uuid,
@@ -357,6 +368,21 @@ impl MediaItemRepository for StreamitStorage {
     ) -> Result<Vec<metadata_field_values::Model>> {
         Ok(metadata_field_values::Entity::find()
             .filter(metadata_field_values::Column::MediaItemId.eq(media_item_id))
+            .all(&self.conn)
+            .await?)
+    }
+
+    async fn list_field_for_items(
+        &self,
+        media_item_ids: &[Uuid],
+        field_name: &str,
+    ) -> Result<Vec<metadata_field_values::Model>> {
+        if media_item_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(metadata_field_values::Entity::find()
+            .filter(metadata_field_values::Column::MediaItemId.is_in(media_item_ids.to_vec()))
+            .filter(metadata_field_values::Column::FieldName.eq(field_name))
             .all(&self.conn)
             .await?)
     }

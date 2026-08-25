@@ -13,6 +13,11 @@ pub enum ApiError {
     Unauthorized(String),
     Forbidden(String),
     Conflict(String),
+    /// The request body was larger than the endpoint accepts. Distinct from
+    /// `BadRequest` because a client that uploads an oversized save state
+    /// can do something about it (write a smaller one, or stop retrying) and
+    /// needs to be able to tell that case apart from a malformed request.
+    PayloadTooLarge(String),
     Internal(String),
 }
 
@@ -24,6 +29,7 @@ impl ApiError {
             ApiError::Unauthorized(_) => (StatusCode::UNAUTHORIZED, "unauthorized"),
             ApiError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             ApiError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
+            ApiError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             ApiError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         }
     }
@@ -35,6 +41,7 @@ impl ApiError {
             | ApiError::Unauthorized(m)
             | ApiError::Forbidden(m)
             | ApiError::Conflict(m)
+            | ApiError::PayloadTooLarge(m)
             | ApiError::Internal(m) => m,
         }
     }

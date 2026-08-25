@@ -47,6 +47,9 @@ struct RowItem {
     title: String,
     year: Option<i32>,
     poster_path: Option<String>,
+    /// Carried so the home screen can build genre rows out of what it already
+    /// fetched, instead of asking the server once per genre.
+    genres: Vec<String>,
 }
 
 impl From<&MediaItemSummary> for RowItem {
@@ -56,6 +59,7 @@ impl From<&MediaItemSummary> for RowItem {
             title: item.title.clone(),
             year: item.year,
             poster_path: item.primary_poster_path.clone(),
+            genres: item.genres.clone(),
         }
     }
 }
@@ -67,6 +71,10 @@ impl From<&MediaItem> for RowItem {
             title: item.title.clone(),
             year: item.year,
             poster_path: item.primary_poster_path.clone(),
+            // `MediaItem` carries no genres — only the listing summary does,
+            // and this conversion is used for Continue Watching, which is not
+            // grouped by genre.
+            genres: Vec::new(),
         }
     }
 }
@@ -203,7 +211,18 @@ async fn load_home_data(client: &ApiClient) -> Result<HomeData, String> {
         });
     }
 
-    let mut rows = Vec::with_capacity(library_rows.len() + 2);
+    // Genre rows, built from what the libraries already returned rather than
+    // from extra requests. Grouping is what makes a large library browsable —
+    // a flat "everything in this library" row stops being useful past a
+    // screenful — and the listing API now carries genres, so this is a
+    // regrouping of data already in hand.
+    let all_items: Vec<RowItem> = library_rows
+        .iter()
+        .flat_map(|row| row.items.iter().cloned())
+        .collect();
+    let mut genre_rows = genre_rows_from(&all_items);
+
+    let mut rows = Vec::with_capacity(library_rows.len() + genre_rows.len() + 2);
     if let Some(first) = library_rows.first() {
         rows.push(HomeRow {
             id: "recently_added".to_string(),
@@ -212,6 +231,7 @@ async fn load_home_data(client: &ApiClient) -> Result<HomeData, String> {
         });
     }
     rows.extend(library_rows);
+    rows.append(&mut genre_rows);
     rows.push(HomeRow {
         id: "my_list".to_string(),
         title: "My List".to_string(),
@@ -527,4 +547,48 @@ pub fn HomePage() -> Element {
             }}
         }
     }
+}
+
+/// One row per genre, ordered by how much of the library carries it.
+///
+/// A title with several genres appears in each of them, which is the point:
+/// someone browsing "Science Fiction" wants everything that qualifies, not
+/// only what a single primary-genre field happened to record.
+///
+/// Genres with only one or two titles are dropped — a row of one poster is
+/// noise, and a library freshly scanned with no metadata yet would otherwise
+/// produce dozens of them.
+fn genre_rows_from(items: &[RowItem]) -> Vec<HomeRow> {
+    use std::collections::BTreeMap;
+
+    const MIN_TITLES_FOR_A_ROW: usize = 3;
+
+    let mut by_genre: BTreeMap<String, Vec<RowItem>> = BTreeMap::new();
+    for item in items {
+        for genre in &item.genres {
+            let genre = genre.trim();
+            if genre.is_empty() {
+                continue;
+            }
+            by_genre
+                .entry(genre.to_string())
+                .or_default()
+                .push(item.clone());
+        }
+    }
+
+    let mut rows: Vec<HomeRow> = by_genre
+        .into_iter()
+        .filter(|(_, items)| items.len() >= MIN_TITLES_FOR_A_ROW)
+        .map(|(genre, items)| HomeRow {
+            id: format!("genre:{genre}"),
+            title: genre,
+            items,
+        })
+        .collect();
+
+    // Largest first: the genres someone actually has most of are the ones
+    // worth putting near the top.
+    rows.sort_by(|a, b| b.items.len().cmp(&a.items.len()).then(a.title.cmp(&b.title)));
+    rows
 }

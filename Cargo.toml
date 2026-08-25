@@ -11,6 +11,8 @@ members = [
     "crates/streamit-media-player",
     "crates/streamit-secure-transport",
     "crates/media-scanner",
+    "crates/local-games",
+    "crates/rom-identify",
     "crates/linked-accounts",
     "crates/youtube",
     "crates/twitch",
@@ -24,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.6.0"
 edition = "2021"
 
 [workspace.dependencies]
@@ -36,6 +38,8 @@ transcode = { path = "crates/transcode" }
 streaming = { path = "crates/streaming" }
 media-analysis = { path = "crates/media-analysis" }
 media-scanner = { path = "crates/media-scanner" }
+local-games = { path = "crates/local-games" }
+rom-identify = { path = "crates/rom-identify" }
 linked-accounts = { path = "crates/linked-accounts" }
 youtube = { path = "crates/youtube" }
 twitch = { path = "crates/twitch" }

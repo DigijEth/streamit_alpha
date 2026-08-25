@@ -41,7 +41,7 @@
 ; Output installer is written to installer\Output\.
 
 #define MyAppName "StreamIt"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.6.0"
 #define MyAppPublisher "StreamIt"
 #define MyAppExeName "streamit_client.exe"
 #define MyBuildOutDir "..\target\dx\streamit_client\release\windows\app"

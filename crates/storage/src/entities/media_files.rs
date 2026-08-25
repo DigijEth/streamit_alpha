@@ -43,6 +43,10 @@ pub enum Relation {
     TrickplaySprites,
     #[sea_orm(has_many = "super::playback_sessions::Entity")]
     PlaybackSessions,
+    /// 1:1, not 1:many — `rom_files.media_file_id` is that table's primary
+    /// key. Declared `has_one` so a join through it cannot silently fan out.
+    #[sea_orm(has_one = "super::rom_files::Entity")]
+    RomFile,
 }
 
 impl Related<super::media_items::Entity> for Entity {
@@ -66,6 +70,12 @@ impl Related<super::trickplay_sprites::Entity> for Entity {
 impl Related<super::playback_sessions::Entity> for Entity {
     fn to() -> RelationDef {
         Relation::PlaybackSessions.def()
+    }
+}
+
+impl Related<super::rom_files::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::RomFile.def()
     }
 }
 

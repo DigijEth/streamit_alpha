@@ -45,6 +45,7 @@ mod pinned_tls;
 mod playback;
 mod plugins;
 mod review_queue;
+mod roms;
 mod setup;
 mod subtitles;
 mod users;

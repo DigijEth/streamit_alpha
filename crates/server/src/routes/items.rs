@@ -63,8 +63,28 @@ pub async fn list_items(
     let start = ((page - 1) as usize) * (page_size as usize);
     let paged: Vec<_> = items.into_iter().skip(start).take(page_size as usize).collect();
 
+    // Genres for the page in one query, so a client can group a library by
+    // genre without asking per row.
+    let ids: Vec<Uuid> = paged.iter().map(|item| item.id).collect();
+    let genre_rows = state.storage.list_field_for_items(&ids, "genres").await?;
+    let mut genres_by_item: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for row in genre_rows {
+        if let Ok(genres) = serde_json::from_value::<Vec<String>>(row.value.clone()) {
+            genres_by_item.insert(row.media_item_id, genres);
+        }
+    }
+
     Ok(Json(Page {
-        items: paged.into_iter().map(media_item_to_summary).collect(),
+        items: paged
+            .into_iter()
+            .map(|item| {
+                let genres = genres_by_item.get(&item.id).cloned().unwrap_or_default();
+                let mut summary = media_item_to_summary(item);
+                summary.genres = genres;
+                summary
+            })
+            .collect(),
         total,
         page,
         page_size,
@@ -81,10 +101,29 @@ pub async fn get_item(
         .get_item(id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("item {id}")))?;
-    let (files, children) = tokio::try_join!(
+    let (files, children, field_values) = tokio::try_join!(
         state.storage.list_media_files_by_item(id),
         state.storage.list_children(id),
+        state.storage.list_field_values(id),
     )?;
+
+    // Genres and ratings have no column of their own — they live in
+    // `metadata_field_values` with every other provider-supplied field. They
+    // are read out here because nothing else exposed them, which left the
+    // library with no way to group by genre and no scores to show.
+    let mut genres: Vec<String> = Vec::new();
+    let mut ratings: Vec<api_types::Rating> = Vec::new();
+    for value in &field_values {
+        match value.field_name.as_str() {
+            "genres" => {
+                genres = serde_json::from_value(value.value.clone()).unwrap_or_default();
+            }
+            "ratings" => {
+                ratings = serde_json::from_value(value.value.clone()).unwrap_or_default();
+            }
+            _ => {}
+        }
+    }
 
     let mut api_files = Vec::with_capacity(files.len());
     for file in files {
@@ -95,6 +134,8 @@ pub async fn get_item(
         item: media_item_to_api(item),
         files: api_files,
         children: children.into_iter().map(media_item_to_summary).collect(),
+        genres,
+        ratings,
     }))
 }
 

@@ -19,7 +19,7 @@ use axum::extract::{Path, State};
 use axum::Json;
 use serde::Serialize;
 
-use api_types::{
+use api_types::{MediaItemType, 
     CredentialSource as ApiCredentialSource, MultiUserSettingResponse, ProviderCredentialField,
     ProviderCredentialStatus, ProviderEnabledResponse, ProviderSettingsResponse,
     UpdateMultiUserSettingRequest, UpdateProviderEnabledRequest, UpdateProviderSettingsRequest,
@@ -80,6 +80,15 @@ pub async fn update_multi_user_setting(
 #[derive(Serialize)]
 pub struct ProviderStatus {
     pub key: &'static str,
+    /// Whether this provider has the credentials it needs. A provider with no
+    /// key answers every request with an error, so a picker must not offer it.
+    pub configured: bool,
+    /// Whether `search` is actually implemented — separate from `configured`,
+    /// because no amount of configuration fixes a missing implementation.
+    pub can_search: bool,
+    /// The item types it can answer for, so a picker on a game shows game
+    /// providers rather than film ones.
+    pub supports: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -97,12 +106,36 @@ pub async fn providers(
         .metadata_registry
         .all()
         .iter()
-        .map(|p| ProviderStatus { key: p.key() })
+        .map(|p| {
+            let mut supports = Vec::new();
+            for (label, item_type) in [
+                ("movie", MediaItemType::Movie),
+                ("show", MediaItemType::Show),
+                ("season", MediaItemType::Season),
+                ("episode", MediaItemType::Episode),
+                ("game", MediaItemType::Game),
+            ] {
+                if p.supports(item_type) {
+                    supports.push(label);
+                }
+            }
+            ProviderStatus {
+                key: p.key(),
+                configured: p.is_configured(),
+                can_search: p.can_search(),
+                supports,
+            }
+        })
         .collect();
     let subtitle_providers = current
         .subtitle_registry
         .keys()
-        .map(|key| ProviderStatus { key })
+        .map(|key| ProviderStatus {
+            key,
+            configured: true,
+            can_search: true,
+            supports: Vec::new(),
+        })
         .collect();
 
     Json(ProvidersResponse {

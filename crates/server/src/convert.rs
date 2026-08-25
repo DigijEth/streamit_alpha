@@ -157,6 +157,9 @@ pub fn media_item_to_summary(model: media_items::Model) -> MediaItemSummary {
         year: model.year,
         primary_poster_path: model.primary_poster_path,
         match_status: str_to_match_status(&model.match_status),
+        // Filled in by the listing handler, which reads genres for a whole
+        // page in one query rather than one per row.
+        genres: Vec::new(),
     }
 }
 

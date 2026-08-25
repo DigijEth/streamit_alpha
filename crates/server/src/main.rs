@@ -56,6 +56,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod runtime_info;
 mod service;
 #[cfg(windows)]
 mod tray;
@@ -149,7 +150,10 @@ pub(crate) fn build_tokio_runtime(context: &str) -> anyhow::Result<tokio::runtim
 /// in-process server before the tray event loop exits. It's otherwise just
 /// left unnotified for the lifetime of a console run.
 ///
-/// `ready`, if given, is sent on (a plain, non-blocking [`std::sync::mpsc`]
+/// `ready`, if given, carries `(bound_port, tls)` — the port actually bound
+/// and whether it is being served over TLS — so a caller can build a URL that
+/// matches reality rather than re-deriving one from configuration defaults.
+/// It is sent on (a plain, non-blocking [`std::sync::mpsc`]
 /// so `tray.rs`'s plain `std::thread` browser-open watcher can `recv()` it
 /// with no tokio runtime of its own) the moment the HTTP listener has
 /// actually bound and is ready to accept connections — `tray.rs` uses this
@@ -158,7 +162,7 @@ pub(crate) fn build_tokio_runtime(context: &str) -> anyhow::Result<tokio::runtim
 /// doesn't need it (console, service).
 pub(crate) async fn run(
     extra_shutdown: Arc<Notify>,
-    ready: Option<std::sync::mpsc::SyncSender<()>>,
+    ready: Option<std::sync::mpsc::SyncSender<(u16, bool)>>,
 ) -> anyhow::Result<()> {
     // Rustls 0.23 requires exactly one `CryptoProvider` to be installed
     // process-wide before any TLS connection (client or server) is
@@ -499,8 +503,25 @@ pub(crate) async fn run(
             // it), before `axum::serve` (which runs for the rest of the
             // server's lifetime) is even called.
             if let Some(ready) = &ready {
-                let _ = ready.send(());
+                // `bound_port`, not `config.server.port`: the stored
+                // override already won above, and the tray builds the URL
+                // it opens from exactly what was bound here. Sending the
+                // config value instead is what made the tray open :8080
+                // while the server listened on the admin's chosen port.
+                let _ = ready.send((bound_port, false));
             }
+            // Recorded for any tray in ANOTHER process — installing the
+            // optional service and also launching the app normally leaves two
+            // instances, and only the one that binds ever learns the port.
+            runtime_info::write(
+                &data_dir,
+                &runtime_info::RuntimeInfo {
+                    port: bound_port,
+                    tls: false,
+                    host: config.server.host.clone(),
+                    pid: std::process::id(),
+                },
+            );
             // `into_make_service_with_connect_info` (rather than a plain
             // `app`) puts the peer's `SocketAddr` into each request's
             // extensions. `server::device_context::client_ip` reads it to
@@ -587,10 +608,20 @@ pub(crate) async fn run(
                 let ready_handle = handle.clone();
                 tokio::spawn(async move {
                     if ready_handle.listening().await.is_some() {
-                        let _ = ready.send(());
+                        let _ = ready.send((bound_port, true));
                     }
                 });
             }
+
+            runtime_info::write(
+                &data_dir,
+                &runtime_info::RuntimeInfo {
+                    port: bound_port,
+                    tls: true,
+                    host: config.server.host.clone(),
+                    pid: std::process::id(),
+                },
+            );
 
             axum_server::bind_rustls(socket_addr, tls_config)
                 .handle(handle)

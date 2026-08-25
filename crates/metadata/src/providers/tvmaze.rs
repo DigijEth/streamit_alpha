@@ -259,6 +259,7 @@ fn normalize_show(show: TvmazeShow) -> NormalizedMediaMetadata {
         people: cast_to_people(&show.embedded),
         artwork: poster_artwork(&show.image),
         external_ids: external_ids(&show.externals),
+        ratings: Vec::new(),
     }
 }
 

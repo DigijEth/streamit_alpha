@@ -133,6 +133,16 @@ pub struct ClientPrefs {
     /// directory — and because a user who wipes their preferences almost
     /// certainly *does* want the wizard again.
     pub first_run_completed: bool,
+
+    /// Whether to list the games this machine already has installed —
+    /// Steam and the other PC storefronts — alongside the server's ROMs.
+    ///
+    /// Off by default: it reads the storefronts' install manifests, and that
+    /// is not something to start doing to someone's machine without being
+    /// asked. Turning it on is what makes the app usable as a full-screen
+    /// launcher on a handheld.
+    #[serde(default)]
+    pub local_game_library: bool,
     /// This install's own preferences — "my settings" on the settings page.
     pub global: StreamingPrefs,
     /// Per-title overrides, keyed by `MediaItem` UUID rendered as a string
@@ -485,6 +495,7 @@ mod tests {
     #[test]
     fn per_item_capabilities_layer_over_the_global_ones() {
         let prefs = ClientPrefs {
+            local_game_library: false,
             global: StreamingPrefs { max_height: Some(1080), ..StreamingPrefs::default() },
             per_item: BTreeMap::from([(
                 "abc".to_string(),
@@ -527,6 +538,7 @@ mod tests {
     fn prefs_round_trip_through_json() {
         let prefs = ClientPrefs {
             first_run_completed: true,
+            local_game_library: false,
             global: StreamingPrefs {
                 audio_language: Some("eng".to_string()),
                 playback_mode: Some(PlaybackMode::AlwaysTranscode),

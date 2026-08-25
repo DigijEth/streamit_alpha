@@ -15,6 +15,7 @@ pub mod network_settings;
 pub mod playback;
 pub mod plugins;
 pub mod review_queue;
+pub mod roms;
 pub mod setup;
 pub mod subtitles;
 pub mod users;
@@ -183,6 +184,7 @@ pub fn build_router() -> Router<AppState> {
         .nest("/libraries", libraries_routes)
         .nest("/items", items_routes)
         .nest("/review-queue", review_queue_routes)
+        .nest("/roms", roms::router())
         .nest("/subtitles", subtitles_routes)
         .nest("/me", me_routes)
         .nest("/playback", playback_routes)

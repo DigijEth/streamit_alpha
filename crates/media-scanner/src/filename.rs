@@ -25,6 +25,10 @@ pub enum ParsedFilename {
         title: String,
         season: i32,
         episode: i32,
+        /// The episode's own name, when the filename carries one after the
+        /// marker. `None` for scene-style names, where what follows is
+        /// release metadata rather than a title.
+        episode_title: Option<String>,
     },
     /// Matched neither convention — the whole stem, cleaned up, is used as
     /// the title so the file still gets scanned rather than skipped.
@@ -49,8 +53,27 @@ impl ParsedFilename {
 // SxxEyy-shaped run in the filename, not a later false positive further
 // into the release-group tag.
 static TV_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?P<title>.+?)[\s._-]+s(?P<season>\d{1,2})e(?P<episode>\d{1,3})")
+    Regex::new(
+        r"(?i)^(?P<title>.+?)[\s._-]+s(?P<season>\d{1,2})e(?P<episode>\d{1,3})(?:[\s._-]+(?P<name>.+))?$",
+    )
         .expect("static TV_PATTERN regex is valid")
+});
+
+// `Show.SxxMyy.Movie Title` — the "TV movie" convention, where `M` (rather
+// than `E`) marks a feature-length entry and the season number says which
+// season it sits alongside: `S00M01` is a pilot movie, `S03M03` a movie set
+// during season 3.
+//
+// These are catalogued by the metadata providers as MOVIES under their own
+// title ("Babylon 5: The Gathering"), not as episodes of the series, so
+// parsing them as episodes — or, as happened before this pattern existed,
+// failing every pattern and keeping the raw stem with `S00M01` still in it —
+// guarantees the lookup finds nothing and the entry can never be corrected.
+static TV_MOVIE_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?P<show>.+?)[\s._-]+s(?P<season>\d{1,2})m(?P<movie>\d{1,3})(?:[\s._-]+(?P<subtitle>.+))?$",
+    )
+    .expect("static TV_MOVIE_PATTERN regex is valid")
 });
 
 // `Title (Year)` or `Title.Year.` — a 19xx/20xx year, optionally
@@ -68,6 +91,25 @@ static MOVIE_YEAR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// returns [`ParsedFilename::Unknown`] with the cleaned-up stem as the
 /// title.
 pub fn parse_filename(stem: &str) -> ParsedFilename {
+    if let Some(captures) = TV_MOVIE_PATTERN.captures(stem) {
+        let show = clean_title(&captures["show"]);
+        if !show.is_empty() {
+            // The provider knows these as "<Series>: <Movie>", so the two
+            // halves are recombined rather than searched separately: neither
+            // "Babylon 5" nor "The Gathering" alone identifies the film.
+            let (subtitle, year) = match captures.name("subtitle") {
+                Some(rest) => split_trailing_year(rest.as_str()),
+                None => (String::new(), None),
+            };
+            let title = if subtitle.is_empty() {
+                show
+            } else {
+                format!("{show}: {subtitle}")
+            };
+            return ParsedFilename::Movie { title, year };
+        }
+    }
+
     if let Some(captures) = TV_PATTERN.captures(stem) {
         let title = clean_title(&captures["title"]);
         if !title.is_empty() {
@@ -77,6 +119,9 @@ pub fn parse_filename(stem: &str) -> ParsedFilename {
                 title,
                 season,
                 episode,
+                episode_title: captures
+                    .name("name")
+                    .and_then(|name| episode_name(name.as_str())),
             };
         }
     }
@@ -93,6 +138,86 @@ pub fn parse_filename(stem: &str) -> ParsedFilename {
         title: clean_title(stem),
     }
 }
+
+/// Splits a trailing release tag into its title and, if present, its year.
+///
+/// `Thirdspace (1998 360p re-dvdrip)` yields `("Thirdspace", Some(1998))`;
+/// `The Gathering` yields `("The Gathering", None)`. Reuses
+/// [`MOVIE_YEAR_PATTERN`] so a year is recognised in exactly the same shapes
+/// a plain movie filename allows.
+fn split_trailing_year(rest: &str) -> (String, Option<i32>) {
+    if let Some(captures) = MOVIE_YEAR_PATTERN.captures(rest) {
+        let title = clean_title(&captures["title"]);
+        if !title.is_empty() {
+            return (title, captures["year"].parse().ok());
+        }
+    }
+    (clean_title(rest), None)
+}
+
+/// The episode's own name out of what follows the `SxxEyy` marker, or `None`
+/// when what follows is release metadata rather than a title.
+///
+/// `Babylon 5 S04E17 The Face of the Enemy` carries a real name;
+/// `Show.S01E01.1080p.WEB-DL.x264-GROUP` carries none, and inventing one from
+/// those tokens would be worse than the `Episode 17` placeholder it replaces.
+/// Tokens are taken until the first that looks like release metadata, so a
+/// name followed by tags (`The Face of the Enemy 1080p WEB`) still yields just
+/// the name.
+fn episode_name(rest: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    for token in rest.split(|c: char| c == ' ' || c == '.' || c == '_' || c == '-') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if is_release_tag(token) {
+            break;
+        }
+        kept.push(token);
+    }
+    let name = clean_title(&kept.join(" "));
+    (!name.is_empty()).then_some(name)
+}
+
+/// Tokens that mark the start of release metadata: resolutions, sources,
+/// codecs, audio formats and the bracketed junk that trails them.
+fn is_release_tag(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    // `1080p`, `720i`, `2160p`, and bare years used as tags.
+    if lower.len() >= 3 {
+        let (digits, suffix) = lower.split_at(lower.len() - 1);
+        if (suffix == "p" || suffix == "i") && digits.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    matches!(
+        lower.as_str(),
+        "web" | "webrip" | "web" | "webdl" | "bluray" | "brrip" | "bdrip" | "hdtv" | "dvdrip"
+            | "dvd" | "remux" | "x264" | "x265" | "h264" | "h265" | "hevc" | "xvid" | "divx"
+            | "aac" | "ac3" | "dts" | "flac" | "mp3" | "ddp5" | "atmos" | "hdr" | "sdr"
+            | "proper" | "repack" | "internal" | "limited" | "extended" | "uncut" | "multi"
+            | "dual" | "sub" | "subbed" | "dubbed"
+    )
+}
+
+// Half over-under: `.HOU.`, `.Half-OU.`, `.Half.OU.`. Checked before
+// [`OU_PATTERN`] for the same reason `HSBS_PATTERN` precedes `SBS_PATTERN`:
+// a half release must not also register as a full one.
+static HOU_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|[\s._-])(?:half[\s._-]?ou|h[.\-]?ou)(?:[\s._-]|$)")
+        .expect("static HOU_PATTERN regex is valid")
+});
+
+// Full over-under, and the top-and-bottom spellings. A separator is required
+// on both sides: bare `ou` and `tab` occur inside ordinary words and release
+// group names, and matching those would put a 2D film into a 3D mode.
+static OU_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:^|[\s._-])(?:full[\s._-]?ou|ou|tab|top[\s._-]?(?:and[\s._-]?)?bottom)(?:[\s._-]|$)",
+    )
+    .expect("static OU_PATTERN regex is valid")
+});
 
 // Half side-by-side: `.HSBS.`, `.Half-SBS.`, `.Half.SBS.`, `.Half SBS.`,
 // `.H-SBS.`, `.H.SBS.`, `.HSBS3D.`, etc. Checked *before* [`SBS_PATTERN`]
@@ -122,8 +247,15 @@ static SBS_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
 /// exotic 3D encodings are out of scope, mirroring [`parse_filename`]'s own
 /// "common conventions only" scope).
 pub fn detect_stereo_format(stem: &str) -> Option<StereoFormat> {
-    if HSBS_PATTERN.is_match(stem) {
+    // Halves before fulls in each family, so a "Half-OU" release is not also
+    // read as a full one. Over-under is tested before side-by-side because
+    // `OU_PATTERN` is the narrower match of the two.
+    if HOU_PATTERN.is_match(stem) {
+        Some(StereoFormat::Hou)
+    } else if HSBS_PATTERN.is_match(stem) {
         Some(StereoFormat::Hsbs)
+    } else if OU_PATTERN.is_match(stem) {
+        Some(StereoFormat::Ou)
     } else if SBS_PATTERN.is_match(stem) {
         Some(StereoFormat::Sbs)
     } else {
@@ -186,6 +318,8 @@ mod tests {
                 title: "The Office US".to_string(),
                 season: 3,
                 episode: 10,
+                // Only release tags follow the marker, so there is no name.
+                episode_title: None,
             }
         );
     }
@@ -199,6 +333,7 @@ mod tests {
                 title: "Breaking Bad".to_string(),
                 season: 5,
                 episode: 14,
+                episode_title: Some("Ozymandias".to_string()),
             }
         );
     }
@@ -293,4 +428,117 @@ mod tests {
         let stem = "Sbsequel.2020.1080p.BluRay.x264-GROUP";
         assert_eq!(detect_stereo_format(stem), None);
     }
+    /// The `SxxMyy` convention marks a feature-length entry that the metadata
+    /// providers catalogue as a movie under its own title, not as an episode.
+    /// Before this was handled, every pattern missed and the raw stem — with
+    /// `S00M01` still embedded — became the search query, which matched
+    /// nothing and left the entry uncorrectable.
+    #[test]
+    fn a_tv_movie_marker_parses_as_a_movie_not_an_episode() {
+        match parse_filename("Babylon 5 S00M01 The Gathering") {
+            ParsedFilename::Movie { title, year } => {
+                assert_eq!(title, "Babylon 5: The Gathering");
+                assert_eq!(year, None);
+            }
+            other => panic!("expected a movie, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tv_movie_takes_the_year_out_of_its_release_tag() {
+        match parse_filename("Babylon 5 S05M02 Thirdspace (1998 360p re-dvdrip)") {
+            ParsedFilename::Movie { title, year } => {
+                assert_eq!(title, "Babylon 5: Thirdspace");
+                assert_eq!(year, Some(1998));
+            }
+            other => panic!("expected a movie, got {other:?}"),
+        }
+    }
+
+    /// `E` must still mean episode — the two conventions differ by one letter.
+    #[test]
+    fn an_episode_marker_is_still_an_episode() {
+        match parse_filename("Babylon 5 S04E17 The Face of the Enemy") {
+            ParsedFilename::Episode { title, season, episode, .. } => {
+                assert_eq!(title, "Babylon 5");
+                assert_eq!(season, 4);
+                assert_eq!(episode, 17);
+            }
+            other => panic!("expected an episode, got {other:?}"),
+        }
+    }
+
+    /// The filename already knows the episode's name; showing "Episode 17"
+    /// instead is a placeholder the user has to correct by hand.
+    #[test]
+    fn an_episode_name_is_taken_from_the_filename() {
+        match parse_filename("Babylon 5 S04E17 The Face of the Enemy") {
+            ParsedFilename::Episode { episode_title, .. } => {
+                assert_eq!(episode_title.as_deref(), Some("The Face of the Enemy"));
+            }
+            other => panic!("expected an episode, got {other:?}"),
+        }
+    }
+
+    /// A scene release carries no episode name — only tags. Inventing
+    /// "1080p WEB-DL x264-GROUP" as a title would be worse than the
+    /// placeholder it replaces.
+    #[test]
+    fn release_tags_are_never_mistaken_for_an_episode_name() {
+        match parse_filename("Some.Show.S01E01.1080p.WEB-DL.x264-GROUP") {
+            ParsedFilename::Episode { episode_title, .. } => {
+                assert_eq!(episode_title, None, "tags must not become a title");
+            }
+            other => panic!("expected an episode, got {other:?}"),
+        }
+    }
+
+    /// A real name followed by tags keeps the name and drops the tags.
+    #[test]
+    fn an_episode_name_is_cut_where_the_release_tags_begin() {
+        match parse_filename("Babylon 5 S04E17 The Face of the Enemy 1080p WEB x264") {
+            ParsedFilename::Episode { episode_title, .. } => {
+                assert_eq!(episode_title.as_deref(), Some("The Face of the Enemy"));
+            }
+            other => panic!("expected an episode, got {other:?}"),
+        }
+    }
+
+    /// The reported file: a Half-OU release that had no format to play as.
+    #[test]
+    fn a_half_over_under_release_is_detected() {
+        assert_eq!(
+            detect_stereo_format(
+                "Doctor Who The Day of the Doctor 2013 1080p 3D BluRay Half-OU DTS x264-HDMaNiAcS"
+            ),
+            Some(StereoFormat::Hou)
+        );
+        assert_eq!(detect_stereo_format("Film.2019.1080p.HOU.x264"), Some(StereoFormat::Hou));
+    }
+
+    #[test]
+    fn full_over_under_and_top_bottom_spellings_are_detected() {
+        assert_eq!(detect_stereo_format("Film.2019.1080p.OU.x264"), Some(StereoFormat::Ou));
+        assert_eq!(detect_stereo_format("Film.2019.1080p.TAB.x264"), Some(StereoFormat::Ou));
+        assert_eq!(
+            detect_stereo_format("Film 2019 1080p Top-Bottom x264"),
+            Some(StereoFormat::Ou)
+        );
+    }
+
+    /// A half release must not also register as a full one.
+    #[test]
+    fn half_over_under_is_not_also_read_as_full() {
+        assert_eq!(detect_stereo_format("Film.Half-OU.1080p"), Some(StereoFormat::Hou));
+    }
+
+    /// `ou` and `tab` appear inside ordinary words; a separator is required
+    /// on both sides so a 2D film is never put into a 3D mode.
+    #[test]
+    fn words_merely_containing_ou_or_tab_are_not_matched() {
+        assert_eq!(detect_stereo_format("The.Bourne.Identity.1080p"), None);
+        assert_eq!(detect_stereo_format("Tabula.Rasa.2019.1080p"), None);
+        assert_eq!(detect_stereo_format("About.Time.2013.1080p"), None);
+    }
+
 }

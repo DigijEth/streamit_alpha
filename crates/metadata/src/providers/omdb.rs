@@ -16,7 +16,7 @@ use api_types::{ArtworkType, MediaItemType};
 
 use crate::error::{MetadataError, Result};
 use crate::provider::MetadataProvider;
-use crate::types::{Artwork, NormalizedMediaMetadata, Person, PersonRole, SearchQuery};
+use crate::types::{Rating, RatingSource, Artwork, NormalizedMediaMetadata, Person, PersonRole, SearchQuery};
 
 const PROVIDER_KEY: &str = "omdb";
 const API_KEY_ENV_VAR: &str = "OMDB_API_KEY";
@@ -125,6 +125,10 @@ impl MetadataProvider for OmdbProvider {
         PROVIDER_KEY
     }
 
+    fn is_configured(&self) -> bool {
+        self.api_key.is_some()
+    }
+
     fn supports(&self, item_type: MediaItemType) -> bool {
         matches!(item_type, MediaItemType::Movie | MediaItemType::Show)
     }
@@ -192,6 +196,41 @@ fn item_type_from_omdb(kind: &str) -> MediaItemType {
     }
 }
 
+/// Turns OMDb's scores into normalised [`Rating`]s.
+///
+/// The `Ratings` array carries Rotten Tomatoes and Metacritic alongside IMDb;
+/// `imdbRating` repeats IMDb on its own scale with a vote count, so it is used
+/// for the votes and skipped as a duplicate score. Anything unparseable is
+/// dropped rather than guessed at — a wrong score is worse than no score.
+fn collect_ratings(detail: &OmdbDetail) -> Vec<Rating> {
+    let mut out: Vec<Rating> = Vec::new();
+
+    for entry in &detail.ratings {
+        if let Some(rating) = Rating::parse(&entry.source, &entry.value) {
+            out.push(rating);
+        }
+    }
+
+    // `imdbVotes` arrives as "1,234,567".
+    let votes = detail.imdb_votes.as_deref().and_then(|raw| {
+        let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
+        digits.parse::<i64>().ok()
+    });
+    if let Some(imdb) = out
+        .iter_mut()
+        .find(|rating| rating.source == RatingSource::Imdb)
+    {
+        imdb.votes = votes;
+    } else if let Some(raw) = detail.imdb_rating.as_deref() {
+        if let Some(mut rating) = Rating::parse("imdb", &format!("{raw}/10")) {
+            rating.votes = votes;
+            out.push(rating);
+        }
+    }
+
+    out
+}
+
 fn parse_year(raw: &str) -> Option<i32> {
     raw.get(0..4).and_then(|y| y.parse().ok())
 }
@@ -238,6 +277,7 @@ fn normalize_search_result(result: OmdbSearchResult) -> NormalizedMediaMetadata 
             .into_iter()
             .collect(),
         external_ids: Vec::new(),
+        ratings: Vec::new(),
     }
 }
 
@@ -274,6 +314,8 @@ fn normalize_detail(detail: OmdbDetail) -> NormalizedMediaMetadata {
             profile_image_url: None,
         }));
 
+    // Computed before the literal below consumes `detail`.
+    let ratings = collect_ratings(&detail);
     NormalizedMediaMetadata {
         source_key: PROVIDER_KEY.to_string(),
         external_id: detail.imdb_id,
@@ -295,6 +337,9 @@ fn normalize_detail(detail: OmdbDetail) -> NormalizedMediaMetadata {
             .into_iter()
             .collect(),
         external_ids: Vec::new(),
+        // OMDb's own `Ratings` array plus its IMDb score. This is where
+        // the Tomatometer comes from; nothing else in this project has it.
+        ratings,
     }
 }
 
@@ -329,8 +374,27 @@ struct OmdbSearchResult {
     poster: String,
 }
 
+/// One entry of OMDb's `Ratings` array: `{"Source": "Rotten Tomatoes",
+/// "Value": "65%"}`.
+#[derive(Debug, Deserialize)]
+struct OmdbRating {
+    #[serde(rename = "Source")]
+    source: String,
+    #[serde(rename = "Value")]
+    value: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct OmdbDetail {
+    /// OMDb republishes other critics' scores here. This is the ONLY route by
+    /// which Rotten Tomatoes reaches this project — TMDB's API does not carry
+    /// the Tomatometer.
+    #[serde(rename = "Ratings", default)]
+    ratings: Vec<OmdbRating>,
+    #[serde(rename = "imdbRating", default)]
+    imdb_rating: Option<String>,
+    #[serde(rename = "imdbVotes", default)]
+    imdb_votes: Option<String>,
     #[serde(rename = "Title")]
     title: String,
     #[serde(rename = "Year")]

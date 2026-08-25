@@ -87,6 +87,8 @@ pub fn badge_label(format: StereoFormat) -> &'static str {
     match format {
         StereoFormat::Sbs => "3D: SBS",
         StereoFormat::Hsbs => "3D: HSBS",
+        StereoFormat::Ou => "3D: OU",
+        StereoFormat::Hou => "3D: HOU",
     }
 }
 

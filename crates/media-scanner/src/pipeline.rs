@@ -6,6 +6,15 @@
 //! provider in the given [`ProviderRegistry`], applying/queuing per the
 //! centralized confidence thresholds, and logs every outcome to
 //! `scan_jobs`/`scan_job_items`.
+//!
+//! A game library takes a second path through the same scaffolding. It walks
+//! [`crate::walker::ROM_EXTENSIONS`] instead of the video list, replaces
+//! `transcode::probe()` with `rom-identify` (see [`crate::rom`]), and writes
+//! a third row per file — `rom_files`, the game
+//! identity. Everything around that is shared, auto-match included: the same
+//! accessibility checks, the same provider selection and confidence
+//! thresholds, the same `scan_jobs`/`scan_job_items` bookkeeping, the same
+//! one-file-failing-does-not-abort-the-scan rule. See `scan_one_rom`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -15,19 +24,28 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use metadata::{
-    apply_metadata_to_storage, classify_confidence, score_candidate, MatchDecision,
-    MetadataProvider, NormalizedMediaMetadata, ProviderRegistry, SearchQuery,
+    apply_game_facts_to_storage, apply_metadata_to_storage, classify_confidence, score_candidate,
+    MatchDecision, MetadataProvider, NormalizedMediaMetadata, ProviderRegistry, SearchQuery,
 };
-use storage::entities::{library_paths, library_provider_config, media_items};
+use storage::entities::{library_paths, library_provider_config, media_files, media_items};
 use storage::{
     LibraryRepository, MediaFileRepository, MediaFileSeed, MediaItemRepository, MediaItemSeed,
-    MetadataCandidateRepository, ScanJobRepository,
+    MetadataCandidateRepository, RomIdentitySeed, RomRepository, ScanJobRepository,
 };
 
 use crate::error::{Result, ScannerError};
 use crate::filename::{detect_stereo_format, parse_filename, ParsedFilename};
-use crate::mapping::{item_type_to_str, stereo_format_to_str};
-use crate::walker::{check_path_accessible, discover_video_files, PathAccessError};
+use crate::mapping::{item_type_to_str, region_to_str, rom_system_to_str, stereo_format_to_str};
+use crate::rom::{identify_rom, RomIdentification};
+use crate::walker::{
+    check_path_accessible, discover_rom_files, discover_video_files, PathAccessError,
+    ROM_EXTENSIONS, VIDEO_EXTENSIONS,
+};
+
+/// `libraries.item_type` for a ROM library. The scan pipeline branches on
+/// this in two places — which extensions to walk for, and whether a file is
+/// identified or probed — so it is named once here.
+const GAME_LIBRARY: &str = "game";
 
 /// Everything the scan pipeline needs from storage, bundled as one trait so
 /// call sites take a single generic bound instead of five. Blanket-
@@ -38,6 +56,7 @@ pub trait ScannerStorage:
     + MediaItemRepository
     + MediaFileRepository
     + MetadataCandidateRepository
+    + RomRepository
     + ScanJobRepository
     + Sync
 {
@@ -48,6 +67,7 @@ impl<T> ScannerStorage for T where
         + MediaItemRepository
         + MediaFileRepository
         + MetadataCandidateRepository
+        + RomRepository
         + ScanJobRepository
         + Sync
 {
@@ -103,11 +123,13 @@ where
     // zero-item scan can explain *why*: which configured path(s), if any,
     // don't exist or couldn't be read, vs. every path being fine but simply
     // holding no matching files. See `build_scan_error_message`.
+    let is_game_library = library.item_type == GAME_LIBRARY;
     let mut files = Vec::new();
     let mut path_issues: Vec<(String, PathAccessError)> = Vec::new();
     for library_path in &paths {
         let root = Path::new(&library_path.path);
         match check_path_accessible(root) {
+            Ok(()) if is_game_library => files.extend(discover_rom_files(root)),
             Ok(()) => files.extend(discover_video_files(root)),
             Err(issue) => path_issues.push((library_path.path.clone(), issue)),
         }
@@ -126,8 +148,12 @@ where
 
     for file in &files {
         let path_str = file.to_string_lossy().into_owned();
-        match scan_one_file(storage, registry, library_id, &library.item_type, file, job.id).await
-        {
+        let outcome = if is_game_library {
+            scan_one_rom(storage, registry, library_id, file, job.id).await
+        } else {
+            scan_one_file(storage, registry, library_id, &library.item_type, file, job.id).await
+        };
+        match outcome {
             Ok(outcome) => {
                 if outcome.created {
                     summary.items_created += 1;
@@ -163,7 +189,12 @@ where
         .await?;
 
     if summary.files_found == 0 {
-        summary.error = build_scan_error_message(&paths, &path_issues);
+        let extensions = if is_game_library {
+            ROM_EXTENSIONS
+        } else {
+            VIDEO_EXTENSIONS
+        };
+        summary.error = build_scan_error_message(&paths, &path_issues, extensions);
     }
     storage.finish_scan_job(job.id, summary.error.clone()).await?;
 
@@ -187,10 +218,15 @@ where
 ///    that's the single most common real-world cause (see this function's
 ///    message text).
 /// 4. Every configured path was readable; there just weren't any files
-///    with a recognized video extension under any of them.
+///    with a recognized extension under any of them. `extensions` is the
+///    allowlist the walk actually used ([`crate::walker::VIDEO_EXTENSIONS`]
+///    or [`crate::walker::ROM_EXTENSIONS`]), so the message names what the
+///    library type was really looking for rather than a list that would send
+///    the user chasing the wrong file kind.
 fn build_scan_error_message(
     paths: &[library_paths::Model],
     path_issues: &[(String, PathAccessError)],
+    extensions: &[&str],
 ) -> Option<String> {
     if paths.is_empty() {
         return Some(
@@ -233,9 +269,9 @@ fn build_scan_error_message(
         .join(", ");
     Some(format!(
         "no items found: the configured path(s) ({scanned_paths}) are accessible but contain \
-         no files with a recognized video extension ({}). Confirm the media files actually live \
+         no files with a recognized extension ({}). Confirm the media files actually live \
          under this path and use one of the supported extensions.",
-        crate::walker::VIDEO_EXTENSIONS.join(", ")
+        extensions.join(", ")
     ))
 }
 
@@ -290,8 +326,12 @@ where
     // first episode's file) and skip straight past, instead of re-querying
     // providers and re-persisting duplicate candidates per episode.
     if resolved.match_item.match_status != "matched" {
-        match run_auto_match(storage, registry, library_id, &resolved.match_item).await? {
-            AutoMatchOutcome::Matched => {
+        let item = &resolved.match_item;
+        let item_type = crate::mapping::str_to_item_type(&item.item_type);
+        let query = item_type
+            .map(|item_type| SearchQuery::new(item.title.clone(), item_type).with_year(item.year));
+        match run_auto_match(storage, registry, library_id, item, query).await? {
+            AutoMatchOutcome::Matched { .. } => {
                 matched = true;
                 match_outcome = Some("matched");
             }
@@ -319,6 +359,303 @@ where
         matched,
         needs_review,
     })
+}
+
+/// Scan one ROM file: identify it, then persist the identity across the
+/// `media_items` / `media_files` / `rom_files` trio.
+///
+/// Auto-match runs the same way it does for a movie, against whichever
+/// providers support `MediaItemType::Game`. What differs is the query: a ROM
+/// carries a console-assigned serial or disc id, a system and a region, and
+/// those are the keys a game provider searches on (see `game_search_query`).
+/// A library with no game provider configured simply matches nothing, and
+/// the identification the file itself supplied still stands.
+///
+/// Identification failing is not a scan failure. `identify_rom` reports an
+/// error only when the file genuinely cannot be read — the same failure any
+/// scanned file can have — and a file it reads but cannot name comes back
+/// with `identified = false`, its cleaned filename as the title, and a note
+/// saying why. That row is written like any other.
+async fn scan_one_rom<S>(
+    storage: &S,
+    registry: &ProviderRegistry,
+    library_id: Uuid,
+    file: &Path,
+    scan_job_id: Uuid,
+) -> Result<FileOutcome>
+where
+    S: ScannerStorage,
+{
+    let path_str = file.to_string_lossy().into_owned();
+    let fs_meta = tokio::fs::metadata(file).await.ok();
+    let size_bytes = fs_meta.as_ref().map(|meta| meta.len() as i64);
+    let modified_at = fs_meta
+        .as_ref()
+        .and_then(|meta| meta.modified().ok())
+        .map(OffsetDateTime::from);
+
+    let existing = storage.get_media_file_by_path(&path_str).await?;
+    let already_known = existing.is_some();
+
+    // Reuse of a stored identity is conditional on three things, not one:
+    // the file is unchanged, an identity row exists, and the item it hangs
+    // off still exists. Any of the three missing means re-reading the file,
+    // which is always recoverable, where trusting a half-written row is not.
+    let mut reused: Option<(media_items::Model, Uuid)> = None;
+    if let Some(existing) = &existing {
+        if !rom_needs_reidentifying(existing, size_bytes, modified_at)
+            && storage.get_rom_file(existing.id).await?.is_some()
+        {
+            if let Some(item) = storage.get_item(existing.media_item_id).await? {
+                reused = Some((item, existing.id));
+            }
+        }
+    }
+
+    let identity_reused = reused.is_some();
+    let (item, media_file_id, note) = match reused {
+        Some((item, media_file_id)) => (item, media_file_id, None),
+        None => {
+            // `identify_rom` hashes the file in full and is synchronous. A
+            // 40 GiB dual-layer image would hold an async worker thread for
+            // the length of that read, so it runs on the blocking pool.
+            let identify_path = file.to_path_buf();
+            let identification = tokio::task::spawn_blocking(move || identify_rom(&identify_path))
+                .await
+                .map_err(|source| ScannerError::BlockingTask {
+                    path: file.to_path_buf(),
+                    source,
+                })?
+                .map_err(|source| ScannerError::RomIdentify {
+                    path: file.to_path_buf(),
+                    source,
+                })?;
+
+            let item = storage
+                .upsert_from_scan(
+                    library_id,
+                    GAME_LIBRARY,
+                    None,
+                    None,
+                    None,
+                    MediaItemSeed {
+                        title: identification.title.clone(),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+
+            // The video-shaped columns stay NULL: a ROM has no codec, no
+            // resolution and no duration, and `transcode::probe()` is never
+            // called for one. `size_bytes` and `file_modified_at` are
+            // written because they are what byte-range serving and the
+            // staleness check both read.
+            let media_file = storage
+                .upsert_media_file(
+                    item.id,
+                    &path_str,
+                    true,
+                    MediaFileSeed {
+                        size_bytes,
+                        file_modified_at: modified_at,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+
+            // Re-identification rewrites the identity row wholesale, so the
+            // fields identification cannot see have to be carried across
+            // explicitly. Without this, touching a matched ROM's mtime would
+            // clear the player count a provider supplied and never restore
+            // it — the auto-match block below is skipped for an item that is
+            // already matched, so nothing would write it back.
+            let previous = storage.get_rom_file(media_file.id).await?;
+            storage
+                .upsert_rom_file(
+                    media_file.id,
+                    rom_identity_seed(&identification, previous.as_ref()),
+                )
+                .await?;
+
+            let note = identification.note.clone();
+            (item, media_file.id, note)
+        }
+    };
+
+    // Auto-match runs off the *stored* identity rather than the freshly
+    // computed one, so a ROM whose bytes were skipped as unchanged but whose
+    // match never landed — a provider that was down, an API key added
+    // afterwards — still gets retried on the next scan. Skipping hashing and
+    // skipping matching are separate decisions; only the first is expensive.
+    let mut matched = false;
+    let mut needs_review = false;
+    let mut match_outcome: Option<&'static str> = None;
+
+    if item.match_status != "matched" {
+        let query = storage
+            .get_rom_file(media_file_id)
+            .await?
+            .map(|identity| game_search_query(&item, &identity));
+        match run_auto_match(storage, registry, library_id, &item, query).await? {
+            AutoMatchOutcome::Matched { players } => {
+                matched = true;
+                match_outcome = Some("matched");
+                record_players(storage, media_file_id, players).await?;
+            }
+            AutoMatchOutcome::NeedsReview => {
+                needs_review = true;
+                match_outcome = Some("needs_review");
+            }
+            AutoMatchOutcome::Unmatched => {}
+        }
+    }
+
+    // A file whose identity was reused reports `'unchanged'` rather than
+    // `'updated'`, so a scan log distinguishes "re-read and rewritten" from
+    // "left exactly as it was". A match landing this time still wins the
+    // slot, same as on the video path.
+    let file_outcome = if identity_reused {
+        "unchanged"
+    } else if already_known {
+        "updated"
+    } else {
+        "created"
+    };
+    storage
+        .add_scan_job_item(
+            scan_job_id,
+            Some(item.id),
+            &path_str,
+            match_outcome.unwrap_or(file_outcome),
+            note,
+        )
+        .await?;
+
+    Ok(FileOutcome {
+        created: !already_known,
+        matched,
+        needs_review,
+    })
+}
+
+/// The lookup keys a game provider searches on, drawn from the stored
+/// identity rather than the `media_items` row.
+///
+/// `metadata::game::GameSystem::parse` and `GameRegion::parse` both accept
+/// the exact text `media_scanner::mapping` writes into those columns
+/// (`"PlayStation"`, `"Game Boy Color"`, `"USA"`, ...), so the strings pass
+/// straight through with no second mapping table to keep in step.
+fn game_search_query(
+    item: &media_items::Model,
+    identity: &storage::entities::rom_files::Model,
+) -> SearchQuery {
+    SearchQuery::new(item.title.clone(), MediaItemType::Game)
+        .with_year(item.year)
+        .with_game_id(identity.game_id.clone())
+        .with_system(Some(identity.system.clone()))
+        .with_region(identity.region.clone())
+}
+
+/// Mirrors a matched game's player count onto `rom_files.players`.
+///
+/// The authoritative, lockable copy is the `metadata_field_values` row
+/// `metadata::apply_game_facts_to_storage` already wrote; this is the
+/// denormalized column the ROM API reads, exactly as `media_items.title`
+/// mirrors the field value of the same name. A `None` count is left alone
+/// rather than written, so a provider with no player data cannot clear one
+/// another source supplied.
+async fn record_players<S>(storage: &S, media_file_id: Uuid, players: Option<i32>) -> Result<()>
+where
+    S: RomRepository + Sync,
+{
+    let Some(players) = players else {
+        return Ok(());
+    };
+    let Some(identity) = storage.get_rom_file(media_file_id).await? else {
+        return Ok(());
+    };
+    storage
+        .upsert_rom_file(
+            media_file_id,
+            RomIdentitySeed {
+                system: identity.system,
+                game_id: identity.game_id,
+                region: identity.region,
+                content_hash: identity.content_hash,
+                identified: identity.identified,
+                internal_title: identity.internal_title,
+                identify_note: identity.identify_note,
+                players: Some(players),
+                release_year: identity.release_year,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Whether a rescan has to read this ROM again.
+///
+/// **Staleness rule: a ROM is re-identified only when its recorded size or
+/// its recorded modification time no longer matches the file on disk, or
+/// when no identity was ever recorded for it.** Everything else — a rescan
+/// of an untouched library, a scan re-run after a crash — reuses the stored
+/// identity untouched.
+///
+/// This is not an optimisation that can be dropped. `content_hash` is a
+/// SHA-256 over every byte of the file, so re-identifying a library of disc
+/// images means re-reading tens or hundreds of gigabytes; a nightly rescan
+/// that did that would keep a disk saturated for hours to arrive at the
+/// values it already had.
+///
+/// Modification times are compared to the second. The stored value has been
+/// through a `timestamptz` column on either SQLite or Postgres and back,
+/// and the filesystem's own resolution varies by an order of magnitude
+/// between NTFS, ext4 and FAT, so sub-second equality would report spurious
+/// changes on some deployments and not others. Second resolution is stable
+/// across all of them. The residual risk — a file rewritten to the same
+/// byte length within the same second as its previous write — is the same
+/// one every mtime-based staleness check carries, and it is what a manual
+/// rescan after touching the file is for.
+///
+/// A missing size or modification time (an unreadable `stat`) counts as
+/// stale: without both values there is nothing to compare, and re-reading a
+/// file is the recoverable answer where trusting a stale row is not.
+fn rom_needs_reidentifying(
+    existing: &media_files::Model,
+    size_bytes: Option<i64>,
+    modified_at: Option<OffsetDateTime>,
+) -> bool {
+    let (Some(size_bytes), Some(modified_at)) = (size_bytes, modified_at) else {
+        return true;
+    };
+    let (Some(stored_size), Some(stored_modified)) = (existing.size_bytes, existing.file_modified_at)
+    else {
+        return true;
+    };
+    stored_size != size_bytes || stored_modified.unix_timestamp() != modified_at.unix_timestamp()
+}
+
+/// Builds the identity row for a freshly identified ROM.
+///
+/// `previous` is the row being replaced, where there is one. Identification
+/// reads the file's own headers, which carry neither a player count nor a
+/// release year, so those two fields are copied forward from the row rather
+/// than reset — they belong to auto-match, which runs on its own schedule.
+fn rom_identity_seed(
+    identification: &RomIdentification,
+    previous: Option<&storage::entities::rom_files::Model>,
+) -> RomIdentitySeed {
+    RomIdentitySeed {
+        system: rom_system_to_str(&identification.system),
+        game_id: identification.game_id.clone(),
+        region: identification.region.map(region_to_str),
+        content_hash: identification.content_hash.clone(),
+        identified: identification.identified,
+        internal_title: identification.internal_title.clone(),
+        identify_note: identification.note.clone(),
+        players: previous.and_then(|row| row.players),
+        release_year: previous.and_then(|row| row.release_year),
+    }
 }
 
 /// The `media_items` row(s) resolved for one discovered file: the item its
@@ -379,6 +716,7 @@ where
             title,
             season,
             episode,
+            episode_title,
         } => {
             let show_seed = MediaItemSeed {
                 title: title.clone(),
@@ -404,7 +742,13 @@ where
                 .await?;
 
             let episode_seed = MediaItemSeed {
-                title: format!("Episode {episode}"),
+                // The filename's own episode name where it has one: a
+                // library that already knows an episode is called "The Face
+                // of the Enemy" should say so, rather than showing a
+                // placeholder until a metadata match happens to land.
+                title: episode_title
+                    .clone()
+                    .unwrap_or_else(|| format!("Episode {episode}")),
                 ..Default::default()
             };
             let episode_item = storage
@@ -446,7 +790,14 @@ where
 }
 
 enum AutoMatchOutcome {
-    Matched,
+    Matched {
+        /// Player count from the winning provider's `game_facts`, for the
+        /// ROM path to mirror onto `rom_files.players`. Always `None` for a
+        /// film/TV match — `MetadataProvider::game_facts` defaults to
+        /// "nothing to add", so a provider that knows nothing about games
+        /// never has to be asked whether it does.
+        players: Option<i32>,
+    },
     NeedsReview,
     Unmatched,
 }
@@ -497,20 +848,28 @@ fn select_providers_for_library(
 /// `library_provider_config` via [`select_providers_for_library`] — see that
 /// function's doc comment for the exact filtering/ordering and no-rows
 /// fallback.
+///
+/// `query` is built by the caller rather than here: a ROM carries lookup
+/// keys a `media_items` row has nowhere to hold — the console-assigned
+/// serial or disc id, the system, the region — and those are what a game
+/// provider searches on (see `metadata::game`). Passing `None` is how a
+/// caller says the item's type isn't one this pipeline can search for, and
+/// yields `Unmatched` without a provider round trip.
 async fn run_auto_match<S>(
     storage: &S,
     registry: &ProviderRegistry,
     library_id: Uuid,
     item: &media_items::Model,
+    query: Option<SearchQuery>,
 ) -> Result<AutoMatchOutcome>
 where
     S: MediaItemRepository + MetadataCandidateRepository + LibraryRepository + Sync,
 {
-    let Some(item_type) = crate::mapping::str_to_item_type(&item.item_type) else {
+    let Some(query) = query else {
         return Ok(AutoMatchOutcome::Unmatched);
     };
+    let item_type = query.item_type;
 
-    let query = SearchQuery::new(item.title.clone(), item_type).with_year(item.year);
     let provider_config = storage.list_provider_config(library_id).await?;
     let selected_providers = select_providers_for_library(registry, item_type, &provider_config);
     let results = ProviderRegistry::search_selected(&query, &selected_providers).await;
@@ -571,7 +930,9 @@ where
         MatchDecision::AutoApply => {
             apply_metadata_to_storage(storage, item.id, match_id, &best_metadata).await?;
             storage.set_primary_match(item.id, match_id).await?;
-            Ok(AutoMatchOutcome::Matched)
+            let players =
+                apply_game_facts(storage, registry, item.id, match_id, &best_metadata).await;
+            Ok(AutoMatchOutcome::Matched { players })
         }
         MatchDecision::NeedsReview => {
             storage
@@ -581,6 +942,66 @@ where
         }
         MatchDecision::Unmatched => Ok(AutoMatchOutcome::Unmatched),
     }
+}
+
+/// Fetches and applies the game-only facts the winning provider holds, and
+/// returns the player count so the ROM path can mirror it onto
+/// `rom_files.players`.
+///
+/// A second request per matched item, so it is only worth making when the
+/// answer can be non-empty: `MetadataProvider::game_facts` defaults to
+/// `GameFacts::default()`, and asking a film/TV provider for one would be a
+/// round trip whose result is known in advance. Hence the item-type gate.
+///
+/// Every failure here is swallowed after logging. The descriptive record has
+/// already been applied at this point; losing a player count is not a reason
+/// to fail a scanned item, and the provider is one HTTP call away from being
+/// asked again on the next scan.
+async fn apply_game_facts<S>(
+    storage: &S,
+    registry: &ProviderRegistry,
+    media_item_id: Uuid,
+    provider_match_id: Uuid,
+    metadata: &NormalizedMediaMetadata,
+) -> Option<i32>
+where
+    S: MediaItemRepository + Sync,
+{
+    if metadata.item_type != MediaItemType::Game {
+        return None;
+    }
+
+    let provider = registry.get(&metadata.source_key)?;
+    let facts = match provider.game_facts(&metadata.external_id).await {
+        Ok(facts) => facts,
+        Err(err) => {
+            tracing::warn!(
+                provider = metadata.source_key,
+                item_id = %media_item_id,
+                error = %err,
+                "game facts lookup failed; the descriptive match still stands"
+            );
+            return None;
+        }
+    };
+
+    if let Err(err) = apply_game_facts_to_storage(
+        storage,
+        media_item_id,
+        &metadata.source_key,
+        provider_match_id,
+        &facts,
+    )
+    .await
+    {
+        tracing::warn!(
+            item_id = %media_item_id,
+            error = %err,
+            "game facts could not be written; the descriptive match still stands"
+        );
+    }
+
+    facts.players
 }
 
 fn build_media_file_seed(
@@ -600,7 +1021,7 @@ fn build_media_file_seed(
         stereo_format,
         file_modified_at: fs_meta
             .and_then(|m| m.modified().ok())
-            .and_then(|t| OffsetDateTime::try_from(t).ok()),
+            .map(OffsetDateTime::from),
     }
 }
 
@@ -795,7 +1216,8 @@ mod tests {
             .await
             .expect("seed movie item");
 
-        run_auto_match(&storage, &registry, library.id, &item)
+        let query = SearchQuery::new(item.title.clone(), MediaItemType::Movie);
+        run_auto_match(&storage, &registry, library.id, &item, Some(query))
             .await
             .expect("auto-match should succeed");
 
@@ -835,7 +1257,8 @@ mod tests {
             .await
             .expect("seed movie item");
 
-        run_auto_match(&storage, &registry, library.id, &item)
+        let query = SearchQuery::new(item.title.clone(), MediaItemType::Movie);
+        run_auto_match(&storage, &registry, library.id, &item, Some(query))
             .await
             .expect("auto-match should succeed");
 
@@ -902,7 +1325,7 @@ mod tests {
             .error
             .expect("a 0-item scan against an empty-but-real path must explain why");
         assert!(
-            error.contains("no files with a recognized video extension"),
+            error.contains("no files with a recognized extension"),
             "error was: {error:?}"
         );
         // Distinct wording from the nonexistent-path case — this path *is*
@@ -949,6 +1372,7 @@ mod tests {
         let not_found = build_scan_error_message(
             &[path_model("C:\\missing")],
             &[("C:\\missing".to_string(), PathAccessError::NotFound)],
+            VIDEO_EXTENSIONS,
         )
         .expect("not-found case must produce an error");
 
@@ -960,10 +1384,11 @@ mod tests {
                     detail: "access is denied".to_string(),
                 },
             )],
+            VIDEO_EXTENSIONS,
         )
         .expect("access-denied case must produce an error");
 
-        let empty = build_scan_error_message(&[path_model("C:\\empty")], &[])
+        let empty = build_scan_error_message(&[path_model("C:\\empty")], &[], VIDEO_EXTENSIONS)
             .expect("accessible-but-empty case must produce an error");
 
         // All three are non-empty, and pairwise distinct.
@@ -979,14 +1404,38 @@ mod tests {
         assert!(access_denied.contains("Windows Service"), "{access_denied:?}");
         assert!(access_denied.contains("interactive tray-launch mode"), "{access_denied:?}");
         assert!(
-            empty.contains("no files with a recognized video extension"),
+            empty.contains("no files with a recognized extension"),
             "{empty:?}"
+        );
+        assert!(
+            empty.contains("mkv"),
+            "the message names the extensions actually walked: {empty:?}"
         );
     }
 
     #[test]
     fn build_scan_error_message_reports_no_configured_paths() {
-        let error = build_scan_error_message(&[], &[]).expect("no-paths case must produce an error");
+        let error = build_scan_error_message(&[], &[], VIDEO_EXTENSIONS)
+            .expect("no-paths case must produce an error");
         assert!(error.contains("no configured paths"), "{error:?}");
+    }
+
+    /// A ROM library that found nothing has to be told about ROM
+    /// extensions. Handing a user the video list would send them looking for
+    /// the wrong problem entirely.
+    #[test]
+    fn an_empty_game_library_is_told_about_rom_extensions_not_video_ones() {
+        let library_id = Uuid::new_v4();
+        let path = library_paths::Model {
+            id: Uuid::new_v4(),
+            library_id,
+            path: "C:\\roms".to_string(),
+        };
+
+        let message = build_scan_error_message(&[path], &[], ROM_EXTENSIONS)
+            .expect("accessible-but-empty case must produce an error");
+        assert!(message.contains("sfc"), "{message:?}");
+        assert!(message.contains("iso"), "{message:?}");
+        assert!(!message.contains("mkv"), "{message:?}");
     }
 }

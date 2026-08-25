@@ -43,6 +43,13 @@ impl MetadataProvider for TvdbProvider {
         PROVIDER_KEY
     }
 
+    /// No search implementation exists yet, so this provider must never
+    /// be offered in a "search with" picker: every attempt returns
+    /// "tvdb search is not implemented yet".
+    fn can_search(&self) -> bool {
+        false
+    }
+
     fn supports(&self, item_type: MediaItemType) -> bool {
         matches!(
             item_type,

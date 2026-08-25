@@ -64,6 +64,23 @@ pub fn CorrectionPanel(item_id: String, on_changed: EventHandler<()>) -> Element
         }
     });
 
+    // Which providers can actually answer a search. Typing a provider key by
+    // hand let a user pick `tvdb` (no search implemented) or `omdb` (no API
+    // key), both of which fail with an error that reads like the feature is
+    // broken. The server now reports usability per provider, so only workable
+    // ones are offered.
+    let providers_resource = use_resource(move || {
+        let client = auth.client.read().clone();
+        async move { client.admin_providers().await }
+    });
+
+    // What to search as. Defaults to the item's own type, but must be
+    // overridable: a TV movie filed in a show library ("Babylon 5 S00M01 The
+    // Gathering") is catalogued by the providers as a MOVIE, so searching it
+    // as a show finds nothing and the entry can never be corrected. That was
+    // reported as "the correction field doesn't work".
+    let mut search_type = use_signal(|| None::<MediaItemType>);
+
     let mut manual_results = use_signal(Vec::<ProviderMatch>::new);
     let mut manual_error = use_signal(|| None::<String>);
     let mut manual_pending = use_signal(|| false);
@@ -142,7 +159,7 @@ pub fn CorrectionPanel(item_id: String, on_changed: EventHandler<()>) -> Element
                 source_key: source_key.read().clone(),
                 query: query.read().clone(),
                 year: year_input.read().parse::<i32>().ok(),
-                item_type,
+                item_type: search_type.read().unwrap_or(item_type),
             };
             spawn(async move {
                 manual_pending.set(true);
@@ -155,6 +172,56 @@ pub fn CorrectionPanel(item_id: String, on_changed: EventHandler<()>) -> Element
             });
         }
     };
+
+    // Only providers that are configured, actually implement search, and
+    // handle this item's type. A picker offering anything else is a control
+    // that cannot work.
+    let wanted_type = match &*detail_resource.read() {
+        Some(Ok(detail)) => Some(detail.item.item_type),
+        _ => None,
+    };
+    let usable_providers: Vec<String> = match &*providers_resource.read() {
+        Some(Ok(json)) => json
+            .get("metadata_providers")
+            .and_then(|value| value.as_array())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| {
+                        entry
+                            .get("configured")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                            && entry
+                                .get("can_search")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                            && match wanted_type {
+                                Some(item_type) => entry
+                                    .get("supports")
+                                    .and_then(|v| v.as_array())
+                                    .map(|kinds| {
+                                        kinds.iter().any(|kind| {
+                                            kind.as_str() == Some(item_type_token(item_type))
+                                        })
+                                    })
+                                    .unwrap_or(true),
+                                None => true,
+                            }
+                    })
+                    .filter_map(|entry| {
+                        entry.get("key").and_then(|v| v.as_str()).map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
+    // Keep the selection on something that exists.
+    if !usable_providers.is_empty() && !usable_providers.contains(&source_key.read().clone()) {
+        source_key.set(usable_providers[0].clone());
+    }
 
     rsx! {
         section { class: "correction-panel",
@@ -195,11 +262,38 @@ pub fn CorrectionPanel(item_id: String, on_changed: EventHandler<()>) -> Element
             section { class: "manual-search",
                 h3 { "Manual provider search" }
                 form { onsubmit: do_manual_search,
-                    input {
+                    select {
                         class: "manual-source",
-                        placeholder: "Provider key (tmdb, tvdb, omdb)",
                         value: "{source_key}",
-                        oninput: move |e| source_key.set(e.value()),
+                        onchange: move |e| source_key.set(e.value()),
+                        if usable_providers.is_empty() {
+                            option { value: "", disabled: true,
+                                "No provider is configured for this item"
+                            }
+                        }
+                        for key in usable_providers.iter() {
+                            option { value: "{key}", "{key}" }
+                        }
+                    }
+                    select {
+                        class: "manual-type",
+                        title: "What to search as. A TV movie inside a show library has to be searched as a movie.",
+                        onchange: move |e| {
+                            search_type.set(match e.value().as_str() {
+                                "movie" => Some(MediaItemType::Movie),
+                                "show" => Some(MediaItemType::Show),
+                                "season" => Some(MediaItemType::Season),
+                                "episode" => Some(MediaItemType::Episode),
+                                "game" => Some(MediaItemType::Game),
+                                _ => None,
+                            });
+                        },
+                        option { value: "", "Same as this item" }
+                        option { value: "movie", "Movie" }
+                        option { value: "show", "Show" }
+                        option { value: "season", "Season" }
+                        option { value: "episode", "Episode" }
+                        option { value: "game", "Game" }
                     }
                     input {
                         class: "manual-query",
@@ -510,5 +604,16 @@ fn FieldEditRow(
                 span { class: "field-error", "{err}" }
             }
         }
+    }
+}
+
+/// The token `GET /admin/providers` uses for each item type.
+fn item_type_token(item_type: MediaItemType) -> &'static str {
+    match item_type {
+        MediaItemType::Movie => "movie",
+        MediaItemType::Show => "show",
+        MediaItemType::Season => "season",
+        MediaItemType::Episode => "episode",
+        MediaItemType::Game => "game",
     }
 }

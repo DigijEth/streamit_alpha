@@ -47,6 +47,7 @@ mod icon;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 
 use anyhow::Context as _;
@@ -65,6 +66,9 @@ use config::{AppConfig, ServerMode};
 /// actually finished stopping (see [`shutdown_and_then`]).
 enum UserEvent {
     Menu(MenuEvent),
+    /// The server bound its listener; the shared URL has been updated to the
+    /// port and scheme actually in use, so the tooltip can be refreshed.
+    ServerReady,
     ServerStopped,
 }
 
@@ -106,7 +110,26 @@ pub fn run_with_tray() -> anyhow::Result<()> {
     let config = AppConfig::load().unwrap_or_default();
     let data_dir = PathBuf::from(&config.storage_dirs.data_dir);
     let log_path = crate::logging::log_file_path(&data_dir);
-    let web_url = web_url(&config);
+    // A best guess until the server reports what it actually bound: the
+    // authoritative port lives in the database (an admin can change it in
+    // the settings page), not in the config file this thread just read, so
+    // this value is deliberately replaced the moment `ready` fires below.
+    // Prefer what a running server actually recorded over anything derived
+    // from the config file. The port an administrator chose lives in the
+    // database, not in the config, so `config.server.port` is only ever a
+    // default — and when THIS process is the second instance (the service
+    // already holds the port), its own bind fails and `ready` never fires, so
+    // the recorded value is the only correct answer available.
+    let web_url = Arc::new(Mutex::new(
+        match crate::runtime_info::read_live(&data_dir) {
+            Some(info) => browse_url(&config, info.port, info.tls),
+            None => browse_url(
+                &config,
+                config.server.port,
+                matches!(config.server.mode, ServerMode::External),
+            ),
+        },
+    ));
 
     let extra_shutdown = Arc::new(Notify::new());
     // Capacity 1, not 0: `run`'s `ready.send(())` call happens on the
@@ -115,7 +138,7 @@ pub fn run_with_tray() -> anyhow::Result<()> {
     // `ready` parameter) — a rendezvous (0-capacity) channel would make
     // that send block until this module's watcher thread below actually
     // calls `recv()`.
-    let (ready_tx, ready_rx) = sync_channel::<()>(1);
+    let (ready_tx, ready_rx) = sync_channel::<(u16, bool)>(1);
 
     let shutdown_for_server = Arc::clone(&extra_shutdown);
     let server_thread = std::thread::Builder::new()
@@ -126,24 +149,6 @@ pub fn run_with_tray() -> anyhow::Result<()> {
         })
         .context("spawning the background server thread")?;
 
-    // Auto-open the browser the moment (and only the moment) the server
-    // has actually bound its listener — see `run`'s doc comment on
-    // `ready`. A plain blocking `std::thread` + `mpsc::Receiver::recv()`
-    // rather than an async task: nothing here needs a tokio runtime of its
-    // own for a single blocking wait.
-    let web_url_for_open = web_url.clone();
-    std::thread::spawn(move || {
-        if ready_rx.recv().is_ok() {
-            if let Err(err) = open::that(&web_url_for_open) {
-                tracing::warn!(error = %err, url = %web_url_for_open, "failed to auto-open browser");
-            }
-        }
-        // A `RecvError` (the sender dropped without ever sending) means
-        // the server thread exited before binding its listener at all —
-        // e.g. it failed to start. Nothing to open in that case; the
-        // failure itself is already logged by `crate::run`'s own error
-        // handling.
-    });
 
     let status_item = MenuItem::with_id("status", "StreamIt Server", false, None);
     let open_web_item = MenuItem::with_id("open_web", "Open Web UI", true, None);
@@ -178,6 +183,35 @@ pub fn run_with_tray() -> anyhow::Result<()> {
     }));
 
     let shutdown_proxy = event_loop.create_proxy();
+
+    // Auto-open the browser the moment (and only the moment) the server
+    // has actually bound its listener — see `run`'s doc comment on
+    // `ready`. A plain blocking `std::thread` + `mpsc::Receiver::recv()`
+    // rather than an async task: nothing here needs a tokio runtime of its
+    // own for a single blocking wait.
+    let web_url_for_open = Arc::clone(&web_url);
+    let config_for_open = config.clone();
+    let ready_proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        if let Ok((port, tls)) = ready_rx.recv() {
+            // What the server actually bound wins over anything derived from
+            // configuration, so the URL is rebuilt here before it is used.
+            let url = browse_url(&config_for_open, port, tls);
+            if let Ok(mut shared) = web_url_for_open.lock() {
+                *shared = url.clone();
+            }
+            // Refresh the tooltip, which was built from the guess above.
+            let _ = ready_proxy.send_event(UserEvent::ServerReady);
+            if let Err(err) = open::that(&url) {
+                tracing::warn!(error = %err, url = %url, "failed to auto-open browser");
+            }
+        }
+        // A `RecvError` (the sender dropped without ever sending) means
+        // the server thread exited before binding its listener at all —
+        // e.g. it failed to start. Nothing to open in that case; the
+        // failure itself is already logged by `crate::run`'s own error
+        // handling.
+    });
     let mut tray_icon: Option<tray_icon::TrayIcon> = None;
     // Taken (via `Option::take`) the moment a shutdown is triggered, so the
     // watcher thread in `shutdown_and_then` uniquely owns joining it — the
@@ -195,16 +229,25 @@ pub fn run_with_tray() -> anyhow::Result<()> {
             Event::NewEvents(StartCause::Init) => {
                 let tray = TrayIconBuilder::new()
                     .with_menu(Box::new(tray_menu.clone()))
-                    .with_tooltip(format!("StreamIt Server - {web_url}"))
+                    .with_tooltip(tooltip(&web_url))
                     .with_icon(icon::placeholder_icon())
                     .build()
                     .expect("build tray icon");
                 tray_icon = Some(tray);
             }
+            Event::UserEvent(UserEvent::ServerReady) => {
+                if let Some(tray) = &tray_icon {
+                    let _ = tray.set_tooltip(Some(tooltip(&web_url)));
+                }
+            }
             Event::UserEvent(UserEvent::Menu(menu_event)) => {
                 match menu_event.id.0.as_str() {
                     "open_web" => {
-                        let _ = open::that(&web_url);
+                        let url = web_url
+                            .lock()
+                            .map(|url| url.clone())
+                            .unwrap_or_default();
+                        let _ = open::that(&url);
                     }
                     "open_data" => {
                         let _ = open::that(&data_dir);
@@ -300,14 +343,22 @@ fn shutdown_and_then(
 /// own default) which isn't something a browser can navigate to, so that
 /// (and an empty host) is swapped for a loopback address here specifically
 /// for this display/navigation purpose.
-fn web_url(config: &AppConfig) -> String {
+fn browse_url(config: &AppConfig, port: u16, tls: bool) -> String {
     let browse_host = match config.server.host.as_str() {
         "0.0.0.0" | "" => "127.0.0.1",
         other => other,
     };
-    let scheme = match config.server.mode {
-        ServerMode::External => "https",
-        ServerMode::Local => "http",
-    };
-    format!("{scheme}://{browse_host}:{}", config.server.port)
+    // `tls` is what the server reports it actually served with, which is not
+    // always what the mode asked for: external mode falls back to plain
+    // local HTTP when no admin password is set, and a tray offering an
+    // `https://` link in that state sends the browser somewhere that will
+    // never answer.
+    let scheme = if tls { "https" } else { "http" };
+    format!("{scheme}://{browse_host}:{port}")
+}
+
+/// The tray tooltip, read from the shared URL so it reflects the port in use.
+fn tooltip(web_url: &Arc<Mutex<String>>) -> String {
+    let url = web_url.lock().map(|url| url.clone()).unwrap_or_default();
+    format!("StreamIt Server - {url}")
 }

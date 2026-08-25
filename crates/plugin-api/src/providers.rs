@@ -30,7 +30,10 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use config::AppConfig;
 use linked_accounts::EncryptionKey;
-use metadata::{MetadataProvider, OmdbProvider, ProviderRegistry, TmdbProvider, TuimdbProvider, TvdbProvider, TvmazeProvider};
+use metadata::{
+    IgdbProvider, LibretroThumbnailsProvider, MetadataProvider, OmdbProvider, ProviderRegistry,
+    TmdbProvider, TuimdbProvider, TvdbProvider, TvmazeProvider,
+};
 use storage::{MetadataSourceRepository, SettingsRepository, StreamitStorage};
 use subtitles::{OpenSubtitlesProvider, SubtitleProviderRegistry};
 use twitch::{TwitchConfig, TwitchService};
@@ -111,6 +114,8 @@ fn known_provider_fields() -> &'static [(&'static str, &'static [&'static str])]
         ("omdb", &["api_key"]),
         ("tvmaze", &[]),
         ("tuimdb", &[]),
+        ("igdb", &["client_id", "client_secret"]),
+        ("libretro", &[]),
         ("opensubtitles", &["api_key"]),
         ("youtube", &["client_id", "client_secret", "api_key"]),
         ("twitch", &["client_id", "client_secret"]),
@@ -138,6 +143,8 @@ fn env_fallback_for(provider_key: &str, field: &str, config: &AppConfig) -> Opti
     match (provider_key, field) {
         ("tmdb", "api_key") => std::env::var("TMDB_API_KEY").ok(),
         ("omdb", "api_key") => std::env::var("OMDB_API_KEY").ok(),
+        ("igdb", "client_id") => std::env::var("IGDB_CLIENT_ID").ok(),
+        ("igdb", "client_secret") => std::env::var("IGDB_CLIENT_SECRET").ok(),
         ("opensubtitles", "api_key") => std::env::var("OPENSUBTITLES_API_KEY").ok(),
         ("youtube", "client_id") => config.youtube.client_id.clone(),
         ("youtube", "client_secret") => config.youtube.client_secret.clone(),
@@ -246,6 +253,23 @@ async fn build_metadata_registry(storage: &StreamitStorage, config: &AppConfig) 
         env_fallback_for("omdb", "api_key", config),
     )
     .await;
+    // IGDB authenticates through Twitch, so it has two credential halves
+    // rather than one key; both go through the same resolution chain, and
+    // the provider treats "only one of them set" as unconfigured.
+    let igdb_client_id = resolve_credential(
+        storage,
+        "igdb",
+        "client_id",
+        env_fallback_for("igdb", "client_id", config),
+    )
+    .await;
+    let igdb_client_secret = resolve_credential(
+        storage,
+        "igdb",
+        "client_secret",
+        env_fallback_for("igdb", "client_secret", config),
+    )
+    .await;
 
     // TVDB has no real HTTP implementation (and so no api_key field) yet —
     // see `metadata::providers::tvdb`'s module doc comment — so there's
@@ -270,12 +294,25 @@ async fn build_metadata_registry(storage: &StreamitStorage, config: &AppConfig) 
     // admin-disabled provider — until an admin explicitly flips it on
     // (`PATCH /admin/providers/tuimdb`, or the DB row directly), it is
     // never registered and `search()`/`fetch()` are never called.
+    //
+    // IGDB and libretro thumbnails are the two game-metadata sources; both
+    // are enabled by default, for different reasons. IGDB needs a Twitch
+    // client id and secret and returns no candidates at all until it has
+    // them (see `metadata::providers::igdb`'s module doc comment), so
+    // leaving it registered while unconfigured costs nothing and means an
+    // admin who pastes credentials in gets results on the next scan with no
+    // second switch to find. libretro thumbnails need no credential and
+    // publish terms permitting exactly this use, so like TVmaze they are
+    // ready to go out of the box — and, being keyless, they are what keeps
+    // a fresh install's ROM shelves from being blank.
     let candidates: Vec<Arc<dyn MetadataProvider>> = vec![
         Arc::new(TmdbProvider::new(tmdb_key.value)),
         Arc::new(TvdbProvider::from_env()),
         Arc::new(OmdbProvider::new(omdb_key.value)),
         Arc::new(TvmazeProvider::new()),
         Arc::new(TuimdbProvider::new()),
+        Arc::new(IgdbProvider::new(igdb_client_id.value, igdb_client_secret.value)),
+        Arc::new(LibretroThumbnailsProvider::new()),
     ];
     const OPT_IN_PROVIDER_KEYS: &[&str] = &["tuimdb"];
 
@@ -539,7 +576,18 @@ mod tests {
         let provider_keys: Vec<&str> = status.iter().map(|p| p.provider_key).collect();
         assert_eq!(
             provider_keys,
-            ["tmdb", "tvdb", "omdb", "tvmaze", "tuimdb", "opensubtitles", "youtube", "twitch"]
+            [
+                "tmdb",
+                "tvdb",
+                "omdb",
+                "tvmaze",
+                "tuimdb",
+                "igdb",
+                "libretro",
+                "opensubtitles",
+                "youtube",
+                "twitch"
+            ]
         );
 
         let tvdb = status.iter().find(|p| p.provider_key == "tvdb").unwrap();
@@ -678,6 +726,82 @@ mod tests {
         // and re-enable it.
         let sources = storage.list_metadata_sources().await.unwrap();
         assert!(sources.iter().any(|s| s.key == "tmdb" && !s.enabled));
+    }
+
+    #[tokio::test]
+    async fn build_metadata_registry_registers_both_game_providers_on_a_fresh_install() {
+        let storage = test_storage().await;
+        let config = AppConfig::default();
+
+        let registry = build_metadata_registry(&storage, &config).await;
+
+        assert!(
+            registry.get("libretro").is_some(),
+            "keyless box art must be available out of the box"
+        );
+        assert!(
+            registry.get("igdb").is_some(),
+            "igdb stays registered while unconfigured; it answers with no candidates"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unconfigured_igdb_returns_no_candidates_rather_than_failing_the_scan() {
+        let storage = test_storage().await;
+        let config = AppConfig::default();
+        let registry = build_metadata_registry(&storage, &config).await;
+
+        let query = metadata::SearchQuery::new("Chrono Trigger", api_types::MediaItemType::Game)
+            .with_system(Some("snes".to_string()));
+        let igdb = registry.get("igdb").expect("igdb registered");
+
+        let results = igdb.search(&query).await.expect("must not error without credentials");
+        assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn igdb_credentials_resolve_through_the_same_database_first_chain() {
+        let storage = test_storage().await;
+        let config = AppConfig::default();
+        storage
+            .set(
+                &settings_key("igdb", "client_id"),
+                &serde_json::to_string("igdb-db-id").unwrap(),
+            )
+            .await
+            .expect("write db credential");
+
+        let resolved = resolve_credential(
+            &storage,
+            "igdb",
+            "client_id",
+            env_fallback_for("igdb", "client_id", &config),
+        )
+        .await;
+        assert_eq!(resolved.value.as_deref(), Some("igdb-db-id"));
+        assert_eq!(resolved.source, CredentialSource::Database);
+
+        let status = credential_status(&storage, &config).await;
+        let igdb = status.iter().find(|p| p.provider_key == "igdb").unwrap();
+        let fields: Vec<&str> = igdb.fields.iter().map(|f| f.field).collect();
+        assert_eq!(fields, ["client_id", "client_secret"]);
+        assert!(igdb.fields[0].set);
+        assert_eq!(igdb.fields[0].source, CredentialSource::Database);
+        assert!(
+            !igdb.fields[1].set,
+            "the secret was never written, so it stays unset"
+        );
+    }
+
+    #[tokio::test]
+    async fn libretro_has_no_configurable_credential() {
+        assert_eq!(known_fields("libretro"), Some(&[][..]));
+
+        let storage = test_storage().await;
+        let config = AppConfig::default();
+        let status = credential_status(&storage, &config).await;
+        let libretro = status.iter().find(|p| p.provider_key == "libretro").unwrap();
+        assert!(libretro.fields.is_empty());
     }
 
     #[tokio::test]

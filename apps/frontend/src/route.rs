@@ -44,7 +44,9 @@ use crate::pages::admin::{
     AdminUsersPage,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::pages::ClientSettingsPage;
+use crate::pages::{ClientSettingsPage, ControllerSettingsPage, RomLibraryPage};
+#[cfg(target_arch = "wasm32")]
+use crate::pages::GamesBrowsePage;
 use crate::pages::{
     AbandonedPage, AccountPage, BrowseMoviesPage, BrowseTvPage, HomePage,
     ItemDetailPage, LoginPage, MyListPage, SearchPage, SetupPage, SetupWizardPage, StatsPage,
@@ -215,6 +217,51 @@ pub enum Route {
         #[cfg(not(target_arch = "wasm32"))]
         #[route("/settings", ClientSettingsPage)]
         ClientSettings {},
+
+        /// Controllers (`pages::controller_settings`): which input backend
+        /// the emulator opens, what every control on a wheel or a flight
+        /// stick does, per-device force feedback, and the raw-HID extras a
+        /// pad's own profile can drive. Desktop-only for the same reason
+        /// `ClientSettings` above is — a browser tab has no controller to
+        /// configure and no emulator to configure it for.
+        ///
+        /// Safe to `#[cfg]` for the same concrete reason spelled out on
+        /// `ClientSettings`: this variant carries **no** `#[nest]`/`#[layout]`
+        /// marker of its own and no other variant's closing marker rides on
+        /// it, so stripping its whole attribute stack on wasm32 removes a
+        /// single `#[route]` and leaves the enclosing `#[layout(AppShell)]`
+        /// block (opened on `Home`, closed by the `#[end_layout]` below)
+        /// untouched on both targets.
+        ///
+        /// A distinct path segment from `/settings` rather than a query or a
+        /// tab: this screen is deep-linkable from the ROM library when a
+        /// game is launched with a wheel that has nothing bound.
+        #[cfg(not(target_arch = "wasm32"))]
+        #[route("/settings/controllers", ControllerSettingsPage)]
+        ControllerSettings {},
+
+        /// The ROM library (`pages::rom_library`): browse the games on the
+        /// server and play one. Desktop-only for the same reason
+        /// `ClientSettings` above is — emulation runs in the desktop app, and
+        /// a browser tab has no cores directory, no local ROM cache and
+        /// nothing to run a game in.
+        ///
+        /// Safe to `#[cfg]` for the same concrete reason spelled out on
+        /// `ClientSettings`: this variant carries **no** `#[nest]`/`#[layout]`
+        /// marker of its own and no other variant's closing marker rides on
+        /// it, so stripping its whole attribute stack on wasm32 removes a
+        /// single `#[route]` and leaves the enclosing `#[layout(AppShell)]`
+        /// block (opened on `Home`, closed by the `#[end_layout]` below)
+        /// untouched on both targets.
+        #[cfg(not(target_arch = "wasm32"))]
+        #[route("/games", RomLibraryPage)]
+        RomLibrary {},
+        /// The same path on the web build, serving the browse-only view: the
+        /// library lives on the server, so the admin UI can show what is in
+        /// it even though a browser cannot run any of it.
+        #[cfg(target_arch = "wasm32")]
+        #[route("/games", GamesBrowsePage)]
+        RomLibrary {},
     #[end_layout]
 
     /// Player. Path param spelled `session_id` (Rust identifier

@@ -192,6 +192,61 @@ mod web_transport {
             self.authorize(Request::delete(&self.url(path)))
         }
 
+        pub(crate) fn put(&self, path: &str) -> RequestBuilder {
+            self.authorize(Request::put(&self.url(path)))
+        }
+
+        /// `GET path` returning the raw response body, optionally asking for
+        /// one byte range (`range_header` is a complete `Range` header value,
+        /// e.g. `"bytes=0-1048575"`).
+        ///
+        /// Separate from `get_json` because the bodies this fetches — ROM
+        /// images, battery saves, save states — are opaque binary that no
+        /// party on either side of the wire parses.
+        pub(crate) async fn get_bytes(
+            &self,
+            path: &str,
+            range_header: Option<&str>,
+        ) -> ApiResult<Vec<u8>> {
+            let builder = match range_header {
+                Some(value) => self.get(path).header("Range", value),
+                None => self.get(path),
+            };
+            let response = builder.send().await?;
+            Self::decode_bytes(response).await
+        }
+
+        /// `PUT path` with a raw binary body, decoded as `T`.
+        pub(crate) async fn put_bytes<T: DeserializeOwned>(
+            &self,
+            path: &str,
+            body: &[u8],
+        ) -> ApiResult<T> {
+            let payload = js_sys::Uint8Array::from(body);
+            let request = self
+                .put(path)
+                .header("Content-Type", "application/octet-stream")
+                .body(payload)?;
+            Self::decode(request.send().await?).await
+        }
+
+        /// Binary counterpart to `decode`: 2xx yields the raw bytes, anything
+        /// else is turned into the same `ApiError::Status` a JSON call would
+        /// have produced (error bodies stay JSON even when success bodies are
+        /// binary).
+        async fn decode_bytes(response: Response) -> ApiResult<Vec<u8>> {
+            let status = response.status();
+            if response.ok() {
+                response.binary().await.map_err(ApiError::from)
+            } else {
+                let body = response.text().await.unwrap_or_default();
+                let message = serde_json::from_str::<api_types::ApiError>(&body)
+                    .map(|e| e.message)
+                    .unwrap_or(body);
+                Err(ApiError::Status { status, message })
+            }
+        }
+
         /// `GET path`, no query params, decoded as `T`.
         pub(crate) async fn get_json<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
             let response = self.get(path).send().await?;
@@ -367,6 +422,67 @@ mod native_transport {
 
         pub(crate) fn delete(&self, path: &str) -> RequestBuilder {
             self.authorize(http_client(self).delete(self.url(path)))
+        }
+
+        pub(crate) fn put(&self, path: &str) -> RequestBuilder {
+            self.authorize(http_client(self).put(self.url(path)))
+        }
+
+        /// `GET path` returning the raw response body, optionally asking for
+        /// one byte range (`range_header` is a complete `Range` header value,
+        /// e.g. `"bytes=0-1048575"`).
+        ///
+        /// Separate from `get_json` because the bodies this fetches — ROM
+        /// images, battery saves, save states — are opaque binary that no
+        /// party on either side of the wire parses.
+        pub(crate) async fn get_bytes(
+            &self,
+            path: &str,
+            range_header: Option<&str>,
+        ) -> ApiResult<Vec<u8>> {
+            let builder = match range_header {
+                Some(value) => self.get(path).header("Range", value),
+                None => self.get(path),
+            };
+            let response = builder.send().await.map_err(|err| self.transport_error(err))?;
+            Self::decode_bytes(response).await
+        }
+
+        /// `PUT path` with a raw binary body, decoded as `T`.
+        pub(crate) async fn put_bytes<T: DeserializeOwned>(
+            &self,
+            path: &str,
+            body: &[u8],
+        ) -> ApiResult<T> {
+            let response = self
+                .put(path)
+                .header("Content-Type", "application/octet-stream")
+                .body(body.to_vec())
+                .send()
+                .await
+                .map_err(|err| self.transport_error(err))?;
+            Self::decode(response).await
+        }
+
+        /// Binary counterpart to `decode`: 2xx yields the raw bytes, anything
+        /// else is turned into the same `ApiError::Status` a JSON call would
+        /// have produced (error bodies stay JSON even when success bodies are
+        /// binary).
+        async fn decode_bytes(response: Response) -> ApiResult<Vec<u8>> {
+            let status = response.status().as_u16();
+            if response.status().is_success() {
+                response
+                    .bytes()
+                    .await
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(ApiError::from)
+            } else {
+                let body = response.text().await.unwrap_or_default();
+                let message = serde_json::from_str::<api_types::ApiError>(&body)
+                    .map(|e| e.message)
+                    .unwrap_or(body);
+                Err(ApiError::Status { status, message })
+            }
         }
 
         /// `GET path`, no query params, decoded as `T`.

@@ -26,10 +26,15 @@ use crate::client_prefs::{self, ClientPrefs, StreamingPrefs};
 use crate::components::StreamingPrefsForm;
 
 #[component]
-pub fn ItemPrefsPanel(item_id: String) -> Element {
+pub fn ItemPrefsPanel(item_id: String, open_externally: bool) -> Element {
     let auth = use_auth();
 
+    // Opened by the header's gear menu: "Transcode" and "Audio settings" both
+    // lead here, because this panel IS the per-title transcode configuration.
     let mut open = use_signal(|| false);
+    if open_externally && !*open.read() {
+        open.set(true);
+    }
     let mut prefs = use_signal(client_prefs::load);
     let mut save_error = use_signal(|| None::<String>);
 

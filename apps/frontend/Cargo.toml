@@ -77,6 +77,51 @@ web-sys = { version = "0.3", features = ["console"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mdns-sd = "0.13"
 dirs = "5"
+# The ROM library page (`pages/rom_library`). These are three crates of the
+# emulation plugin's own workspace (`streamit-emulation`, a sibling checkout),
+# taken directly rather than through that workspace's `streamit-emulation`
+# facade crate. The facade is what will eventually run the game — it owns the
+# core loading, the FFI ordering and the window handling this page does not do
+# — and taking it here would pull the renderer, the audio device and both
+# input backends in for a page that currently only lists and downloads. See
+# that page's `launch` module for what is still missing.
+#
+# `emu-romfetch` is the hash-keyed local ROM cache and the progressive
+# range-fetcher that lets a disc image start playing before it has finished
+# downloading; it declares a transport trait and contains no HTTP client, so
+# the page implements that trait over `client-api`. `emu-gamedb` is the
+# per-game fixes database, looked up by the `game_id` the *server* supplies —
+# the client identifies nothing. `libretro-host` is used for exactly one
+# function here, `discover_cores`, which lists the cores the user installed so
+# the page can say which system has none. None of the three fetch, bundle or
+# install a core, a ROM, a BIOS or a firmware image.
+local-games = { workspace = true }
+# Unpacks the libretro buildbot archives, which hold one core each.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+open = "5"
+tracing = "0.1"
+# The emulation facade, for its buildbot core catalogue: `buildbot_core`
+# builds the download URL for a core and `CoreFetcher` is the seam that
+# crate leaves open for a client to perform the transfer.
+streamit-emulation = { path = "../../../streamit-emulation/crates/streamit-emulation" }
+emu-romfetch = { path = "../../../streamit-emulation/crates/emu-romfetch" }
+emu-gamedb = { path = "../../../streamit-emulation/crates/emu-gamedb" }
+libretro-host = { path = "../../../streamit-emulation/crates/libretro-host" }
+# The controller settings page (`pages/controller_settings`), from the same
+# sibling checkout. `emu-input` is the binding vocabulary and the device
+# model the emulator itself reads, so the page edits the emulator's own file
+# format rather than a translation of it. `emu-input-gilrs` is the backend
+# that enumerates this machine's controllers while the page is open — a
+# binding screen that cannot see the wheel it is binding is not a binding
+# screen. `emu-input-hid` is taken with its default features, which is the
+# probe and the report codecs only: no `hidapi`, so no C toolchain and no
+# libudev, and the client opens no HID handle of its own — it asks the probe
+# which extras a model has so the page never offers a control the hardware
+# hasn't got.
+emu-input = { path = "../../../streamit-emulation/crates/emu-input" }
+emu-input-gilrs = { path = "../../../streamit-emulation/crates/emu-input-gilrs" }
+emu-input-hid = { path = "../../../streamit-emulation/crates/emu-input-hid" }
 # Native player (`pages/watch/native_player.rs`): real Rust code driving
 # `streamit-media-player` (FFI to the C ffmpeg decode stack, no mpv/VLC)
 # embedded directly into a child HWND over the window — no browser, no JS
@@ -149,3 +194,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 default = ["web"]
 web = ["dioxus/web"]
 desktop = ["dioxus/desktop"]
+
+[dev-dependencies]
+tempfile = "3"

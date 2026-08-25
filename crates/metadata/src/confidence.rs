@@ -78,8 +78,71 @@ pub fn score_candidate(query: &SearchQuery, candidate: &NormalizedMediaMetadata)
     score.clamp(0.0, 1.0)
 }
 
+/// Reduces a title to the words in it, so a filename and a catalogue entry
+/// can be compared on what they actually name.
+///
+/// Lowercasing alone is not enough. One side of this comparison is usually a
+/// filename, which carries things a provider's title never does — a year, a
+/// resolution, a source, a codec, a release group, and punctuation the
+/// provider spells differently (`Doctor Who: The Day of the Doctor` against
+/// `Doctor.Who.The.Day.of.the.Doctor.2013.1080p.BluRay.x264-GROUP`). Compared
+/// verbatim those score far apart and the right match is rejected.
+///
+/// So: bracketed and parenthesised groups go, then release tokens, then
+/// punctuation, leaving words separated by single spaces. Both sides are put
+/// through it, which costs a clean title nothing.
 fn normalize_title(title: &str) -> String {
-    title.trim().to_lowercase()
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+
+    for ch in title.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            c if c.is_ascii_alphanumeric() => current.push(c.to_ascii_lowercase()),
+            _ => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+
+    // Trailing release metadata. Cut at the first such token rather than
+    // filtering throughout: everything after it is metadata too, and a title
+    // that genuinely contains one of these words ("The Guest", "Extended
+    // Family") keeps it as long as it is not where the tags begin.
+    if let Some(cut) = words.iter().position(|word| is_release_token(word)) {
+        if cut > 0 {
+            words.truncate(cut);
+        }
+    }
+
+    words.join(" ")
+}
+
+/// Tokens that mark the start of release metadata rather than part of a name.
+fn is_release_token(word: &str) -> bool {
+    // `1080p`, `720i`, `2160p`.
+    if word.len() >= 3 {
+        let (digits, suffix) = word.split_at(word.len() - 1);
+        if (suffix == "p" || suffix == "i") && digits.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    matches!(
+        word,
+        "web" | "webrip" | "webdl" | "bluray" | "brrip" | "bdrip" | "hdtv" | "dvdrip" | "dvd"
+            | "remux" | "x264" | "x265" | "h264" | "h265" | "hevc" | "xvid" | "divx" | "aac"
+            | "ac3" | "dts" | "flac" | "hdr" | "sdr" | "proper" | "repack" | "internal"
+            | "limited" | "uncut" | "multi" | "dual" | "subbed" | "dubbed" | "3d" | "sbs"
+            | "hsbs" | "ou" | "hou"
+    )
 }
 
 #[cfg(test)]
@@ -101,6 +164,7 @@ mod tests {
             people: vec![],
             artwork: vec![],
             external_ids: vec![],
+            ratings: Vec::new(),
         }
     }
 
@@ -127,4 +191,46 @@ mod tests {
         let score = score_candidate(&query, &candidate);
         assert_eq!(classify_confidence(score), MatchDecision::Unmatched);
     }
+    /// A scene filename and the provider's own title name the same film. Before
+    /// normalisation stripped release metadata these scored far apart and the
+    /// correct match was rejected.
+    #[test]
+    fn a_scene_filename_still_matches_the_catalogue_title() {
+        assert_eq!(
+            normalize_title("Doctor Who The Day of the Doctor 2013 1080p 3D BluRay Half-OU DTS x264-HDMaNiAcS [PublicHD]"),
+            "doctor who the day of the doctor 2013"
+        );
+        let similarity = strsim::jaro_winkler(
+            &normalize_title("Doctor.Who.The.Day.of.the.Doctor.2013.1080p.BluRay.x264-GROUP"),
+            &normalize_title("Doctor Who: The Day of the Doctor"),
+        );
+        assert!(similarity > 0.9, "similarity was {similarity}");
+    }
+
+    /// Punctuation differs between catalogues and filenames and must not count.
+    #[test]
+    fn punctuation_differences_do_not_count_against_a_match() {
+        assert_eq!(
+            normalize_title("Babylon 5: The Gathering"),
+            normalize_title("Babylon 5 - The Gathering")
+        );
+    }
+
+    /// Cutting at the first release token must not eat a title that happens to
+    /// contain one of those words.
+    #[test]
+    fn a_title_containing_a_tag_word_keeps_it() {
+        assert_eq!(normalize_title("The Guest"), "the guest");
+        assert_eq!(normalize_title("Dual Survival"), "dual survival");
+    }
+
+    /// Bracketed groups are metadata wherever they appear.
+    #[test]
+    fn bracketed_groups_are_dropped_entirely() {
+        assert_eq!(
+            normalize_title("Some Film (2019) [1080p] {YIFY}"),
+            "some film"
+        );
+    }
+
 }

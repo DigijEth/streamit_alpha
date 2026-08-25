@@ -358,6 +358,7 @@ fn normalize_search_result(result: TuimdbSearchResult, item_type: MediaItemType,
         people: Vec::new(),
         artwork,
         external_ids: Vec::new(),
+        ratings: Vec::new(),
     }
 }
 
@@ -375,6 +376,7 @@ fn normalize_movie_detail(detail: TuimdbTitleDetail, artwork: Vec<Artwork>, peop
         people,
         artwork,
         external_ids: Vec::new(),
+        ratings: Vec::new(),
     }
 }
 
@@ -394,6 +396,7 @@ fn normalize_show_detail(detail: TuimdbTitleDetail, artwork: Vec<Artwork>, peopl
         people,
         artwork,
         external_ids: Vec::new(),
+        ratings: Vec::new(),
     }
 }
 

@@ -15,6 +15,12 @@
 //!                            server asks, set playback preferences).
 //! - `client_settings.rs` -> `/settings` (**desktop only**: this install's
 //!                            own playback preferences)
+//! - `controller_settings.rs` -> `/settings/controllers` (**desktop only**:
+//!                            input backend, per-device bindings, force
+//!                            feedback and raw-HID extras)
+//! - `rom_library/`       -> `/games` (**desktop only**: browse the ROM
+//!                            library and play a game — fetch, per-game fixes,
+//!                            core selection, progress)
 //! - `login.rs`           -> `/login`
 //! - `setup.rs`             -> `/setup` (create the first admin; not in
 //!                            `FRONTEND_DESIGN.md`'s routing list, reached
@@ -45,6 +51,8 @@
 //! - `admin/plugins.rs`                                -> `/admin/plugins`
 //! - `admin/api_management.rs`                          -> `/admin/api-keys`
 
+#[cfg(target_arch = "wasm32")]
+mod games_browse;
 mod abandoned;
 mod account;
 // wasm32 (web) only — server-administration is not a desktop-client
@@ -62,6 +70,10 @@ mod browse_tv;
 // `connect` on that target; `connect` stays for the web build.
 #[cfg(not(target_arch = "wasm32"))]
 mod client_settings;
+// Desktop-only, same reasoning: controllers are read by the emulator, which
+// runs in the desktop app. See the module's own doc comment.
+#[cfg(not(target_arch = "wasm32"))]
+mod controller_settings;
 // Web-only now: on desktop `first_run` below is the screen that picks a
 // server, and this one would be a second, divergent implementation of the
 // same step. Left in place (rather than deleted) for the web build, where
@@ -75,6 +87,11 @@ mod home;
 mod item_detail;
 mod login;
 mod my_list;
+// Desktop-only, same reasoning as `client_settings` above and as
+// `pages::watch`'s player: emulation runs in the desktop app, so a browser tab
+// has no cores directory, no ROM cache and nothing to run a game in.
+#[cfg(not(target_arch = "wasm32"))]
+mod rom_library;
 mod search;
 mod setup;
 mod setup_wizard;
@@ -89,6 +106,8 @@ pub use browse_movies::BrowseMoviesPage;
 pub use browse_tv::BrowseTvPage;
 #[cfg(not(target_arch = "wasm32"))]
 pub use client_settings::ClientSettingsPage;
+#[cfg(not(target_arch = "wasm32"))]
+pub use controller_settings::ControllerSettingsPage;
 #[cfg(target_arch = "wasm32")]
 pub use connect::ConnectPage;
 #[cfg(not(target_arch = "wasm32"))]
@@ -97,6 +116,8 @@ pub use home::HomePage;
 pub use item_detail::ItemDetailPage;
 pub use login::LoginPage;
 pub use my_list::MyListPage;
+#[cfg(not(target_arch = "wasm32"))]
+pub use rom_library::RomLibraryPage;
 pub use search::SearchPage;
 pub use setup::SetupPage;
 pub use setup_wizard::SetupWizardPage;
@@ -105,3 +126,5 @@ pub use watch::WatchPage;
 pub use watched::WatchedPage;
 
 pub use window_controls::WindowControls;
+#[cfg(target_arch = "wasm32")]
+pub use games_browse::GamesBrowsePage;

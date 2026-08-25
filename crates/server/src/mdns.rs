@@ -120,11 +120,87 @@ fn register(server_name: &str, port: u16) -> anyhow::Result<ServiceDaemon> {
     // has, rather than requiring this code to enumerate them itself — the
     // server doesn't otherwise know or care which local IP(s) it's
     // reachable on (it binds `config.server.host`, typically `0.0.0.0`).
-    let service = ServiceInfo::new(SERVICE_TYPE, &instance, &host_name, "", port, &properties[..])?
-        .enable_addr_auto();
+    // Explicit addresses rather than `enable_addr_auto()`.
+    //
+    // Auto mode publishes every interface the host has, and on a machine with
+    // Hyper-V, WSL, Docker or a VPN that includes virtual switches no other
+    // device on the network can route to. A client then picks one of those
+    // and fails to connect — which is exactly what happened here, with clients
+    // trying a `172.30.160.1` Hyper-V address while the server sat on the LAN.
+    //
+    // Auto mode is kept as the fallback for the case where no routable address
+    // could be determined: a wrong address beats no advertisement at all,
+    // since a client can still be pointed at the server by hand.
+    let service = match routable_addresses() {
+        addresses if !addresses.is_empty() => {
+            tracing::debug!(?addresses, "advertising these addresses");
+            ServiceInfo::new(
+                SERVICE_TYPE,
+                &instance,
+                &host_name,
+                &addresses[..],
+                port,
+                &properties[..],
+            )?
+        }
+        _ => {
+            tracing::warn!(
+                "could not determine a routable address; advertising every interface,                  which may include virtual adapters a client cannot reach"
+            );
+            ServiceInfo::new(SERVICE_TYPE, &instance, &host_name, "", port, &properties[..])?
+                .enable_addr_auto()
+        }
+    };
 
     daemon.register(service)?;
     Ok(daemon)
+}
+
+/// The address other machines would actually reach this host on.
+///
+/// Found by opening a UDP socket "to" a public address and asking what local
+/// address the OS chose. No packet is sent — a UDP connect only fixes the
+/// socket's peer — but the kernel has to consult its routing table to answer,
+/// which is precisely the question being asked: of all these interfaces, which
+/// one is the way out? A virtual switch is never that answer unless it really
+/// is the only route.
+///
+/// This beats enumerating interfaces and filtering by address range, because
+/// the ranges overlap: Hyper-V's default sits inside 172.16/12, which is also
+/// a legitimate private LAN range. The routing table knows which is which and
+/// a hardcoded list does not.
+fn routable_addresses() -> Vec<std::net::IpAddr> {
+    use std::net::{IpAddr, SocketAddr, UdpSocket};
+
+    let mut found = Vec::new();
+
+    // A documentation-range address (RFC 5737) and a public DNS resolver: the
+    // first is guaranteed never to be reachable, the second is guaranteed to
+    // be routed. Either answers the routing question; trying both covers a
+    // host whose default route is unusual.
+    for probe in ["192.0.2.1:80", "1.1.1.1:80"] {
+        let Ok(peer) = probe.parse::<SocketAddr>() else {
+            continue;
+        };
+        let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        if socket.connect(peer).is_err() {
+            continue;
+        }
+        if let Ok(local) = socket.local_addr() {
+            let ip = local.ip();
+            let unusable = match ip {
+                IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified() || v4.is_link_local(),
+                IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
+            };
+            if !unusable && !found.contains(&ip) {
+                found.push(ip);
+            }
+        }
+    }
+
+    found
 }
 
 #[cfg(test)]
@@ -174,4 +250,25 @@ mod tests {
     fn instance_name_is_lowercased() {
         assert_eq!(instance_name("UPPERCASE"), "uppercase");
     }
+    /// Whatever this machine has, the answer must be an address something
+    /// could actually connect to — never loopback, never unspecified, and
+    /// never a link-local address (which only appears when DHCP failed).
+    #[test]
+    fn the_advertised_address_is_one_a_client_could_reach() {
+        use std::net::IpAddr;
+        for ip in routable_addresses() {
+            match ip {
+                IpAddr::V4(v4) => {
+                    assert!(!v4.is_loopback(), "advertised loopback: {v4}");
+                    assert!(!v4.is_unspecified(), "advertised 0.0.0.0");
+                    assert!(!v4.is_link_local(), "advertised link-local: {v4}");
+                }
+                IpAddr::V6(v6) => {
+                    assert!(!v6.is_loopback(), "advertised loopback: {v6}");
+                    assert!(!v6.is_unspecified(), "advertised ::");
+                }
+            }
+        }
+    }
+
 }

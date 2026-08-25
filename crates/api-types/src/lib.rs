@@ -16,6 +16,7 @@
 //! crate — access/refresh tokens are server-internal and are never placed
 //! on a wire DTO.
 
+pub mod rating;
 pub mod artwork;
 pub mod auth_settings;
 pub mod common;
@@ -31,6 +32,7 @@ pub mod plugin;
 pub mod preferences;
 pub mod provider_settings;
 pub mod requests;
+pub mod rom;
 pub mod scan_job;
 pub mod server_settings;
 pub mod skip_segment;
@@ -56,6 +58,7 @@ pub use plugin::*;
 pub use preferences::*;
 pub use provider_settings::*;
 pub use requests::*;
+pub use rom::*;
 pub use scan_job::*;
 pub use server_settings::*;
 pub use skip_segment::*;
@@ -65,3 +68,4 @@ pub use trickplay::*;
 pub use user::*;
 pub use watch_state::*;
 pub use watchlist::*;
+pub use rating::{Rating, RatingSource};

@@ -33,11 +33,13 @@ impl ApiClient {
     // NOTE: `POST /subtitles/{itemId}/upload` is intentionally not wrapped
     // here. Per `server::routes::subtitles::upload_subtitle`'s doc comment,
     // it has no `api-types` request DTO — it takes the subtitle file as a
-    // raw byte body. Building that body means a `web_sys`/`js_sys`
-    // `Uint8Array` conversion, which is outside this crate's declared
-    // dependency footprint (api-types + gloo-net + serde/serde_json only).
-    // A page component that needs it can issue the raw `gloo_net` request
-    // itself against `client.url(&format!("/subtitles/{item_id}/upload"))`.
+    // raw byte body, and no caller in this workspace uploads one.
+    //
+    // The mechanism is no longer the obstacle it once was: `ApiClient` grew
+    // `put_bytes` for the ROM save endpoints, so the `Uint8Array` conversion
+    // the browser fetch API needs for a byte body already lives in
+    // `client.rs`. Wrapping this endpoint is a `post_bytes` alongside it
+    // whenever something actually needs to call it.
 
     pub async fn delete_subtitle(
         &self,

@@ -9,8 +9,17 @@ mod auth;
 #[cfg(not(target_arch = "wasm32"))]
 mod client_prefs;
 mod components;
+// Desktop-only: which input backend the emulator opens, what every control
+// on a wheel or a flight stick does, and the per-device force-feedback and
+// raw-HID settings — plus the live view of this machine's controllers that
+// the settings screen binds against. A browser tab has no controller to
+// configure and nothing to enumerate. See each module's doc comment.
+#[cfg(not(target_arch = "wasm32"))]
+mod controller_config;
 mod device_identity;
 mod discovery;
+#[cfg(not(target_arch = "wasm32"))]
+mod input_devices;
 mod layout;
 mod pages;
 mod playback;

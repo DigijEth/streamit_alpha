@@ -102,6 +102,55 @@ pub fn ClientSettingsPage() -> Element {
                 }
             }
 
+            section { class: "cs-section",
+
+                h2 { "Games" }
+
+                label { class: "cs-toggle",
+
+                    input {
+
+                        r#type: "checkbox",
+
+                        checked: prefs.read().local_game_library,
+
+                        onchange: move |evt| {
+
+                            let mut next = prefs.read().clone();
+
+                            next.local_game_library = evt.checked();
+
+                            match client_prefs::save(&next) {
+
+                                Ok(()) => { prefs.set(next); save_error.set(None); }
+
+                                Err(err) => save_error.set(Some(err)),
+
+                            }
+
+                        },
+
+                    }
+
+                    span { "Add local game library" }
+
+                }
+
+                p { class: "cs-hint",
+
+                    "Lists the games already installed on this PC — Steam, GOG, Epic and "
+
+                    "the others — alongside your ROMs, and launches them through their own "
+
+                    "store. Nothing to configure: each store's own install records are read "
+
+                    "from its usual location."
+
+                }
+
+            }
+
+
             if let Some(msg) = save_error.read().as_ref() {
                 div { class: "form-error cs-save-error", role: "alert",
                     "Couldn't save your preferences: {msg}"

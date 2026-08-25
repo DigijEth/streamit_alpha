@@ -12,7 +12,7 @@ use api_types::{ArtworkType, MediaItemType};
 
 use crate::error::{MetadataError, Result};
 use crate::provider::MetadataProvider;
-use crate::types::{Artwork, ExternalId, NormalizedMediaMetadata, Person, PersonRole, SearchQuery};
+use crate::types::{Rating, Artwork, ExternalId, NormalizedMediaMetadata, Person, PersonRole, SearchQuery};
 
 const PROVIDER_KEY: &str = "tmdb";
 const API_KEY_ENV_VAR: &str = "TMDB_API_KEY";
@@ -98,6 +98,10 @@ impl TmdbProvider {
 impl MetadataProvider for TmdbProvider {
     fn key(&self) -> &'static str {
         PROVIDER_KEY
+    }
+
+    fn is_configured(&self) -> bool {
+        self.api_key.is_some()
     }
 
     fn supports(&self, item_type: MediaItemType) -> bool {
@@ -240,6 +244,7 @@ fn normalize_movie_search_result(result: TmdbMovieSearchResult) -> NormalizedMed
             .flatten()
             .collect(),
         external_ids: Vec::new(),
+        ratings: Vec::new(),
     }
 }
 
@@ -260,6 +265,7 @@ fn normalize_tv_search_result(result: TmdbTvSearchResult) -> NormalizedMediaMeta
             .flatten()
             .collect(),
         external_ids: Vec::new(),
+        ratings: Vec::new(),
     }
 }
 
@@ -287,6 +293,7 @@ fn normalize_movie_detail(detail: TmdbMovieDetail) -> NormalizedMediaMetadata {
             })
             .into_iter()
             .collect(),
+    ratings: tmdb_rating(detail.vote_average, detail.vote_count),
     }
 }
 
@@ -307,6 +314,7 @@ fn normalize_tv_detail(detail: TmdbTvDetail) -> NormalizedMediaMetadata {
             .flatten()
             .collect(),
         external_ids: Vec::new(),
+        ratings: tmdb_rating(detail.vote_average, detail.vote_count),
     }
 }
 
@@ -373,6 +381,10 @@ struct TmdbCredits {
 
 #[derive(Debug, Deserialize)]
 struct TmdbMovieDetail {
+    #[serde(default)]
+    vote_average: Option<f32>,
+    #[serde(default)]
+    vote_count: Option<i64>,
     id: i64,
     title: String,
     original_title: Option<String>,
@@ -389,6 +401,10 @@ struct TmdbMovieDetail {
 
 #[derive(Debug, Deserialize)]
 struct TmdbTvDetail {
+    #[serde(default)]
+    vote_average: Option<f32>,
+    #[serde(default)]
+    vote_count: Option<i64>,
     id: i64,
     name: String,
     original_name: Option<String>,
@@ -420,5 +436,23 @@ mod tests {
     fn parses_year_from_release_date() {
         assert_eq!(parse_year(&Some("1999-03-31".to_string())), Some(1999));
         assert_eq!(parse_year(&None), None);
+    }
+}
+
+/// TMDB's own user score, as a normalised [`Rating`].
+///
+/// TMDB publishes 0-10; `Rating::parse` turns "7.5/10" into 75%. Absent or
+/// zero means nobody has voted, which is not a score and is omitted rather
+/// than shown as 0%.
+fn tmdb_rating(vote_average: Option<f32>, vote_count: Option<i64>) -> Vec<Rating> {
+    let Some(average) = vote_average.filter(|value| *value > 0.0) else {
+        return Vec::new();
+    };
+    match Rating::parse("tmdb", &format!("{average:.1}/10")) {
+        Some(mut rating) => {
+            rating.votes = vote_count;
+            vec![rating]
+        }
+        None => Vec::new(),
     }
 }

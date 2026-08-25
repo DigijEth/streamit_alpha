@@ -13,6 +13,8 @@ mod m20250105_000001_users_password_hash_nullable;
 mod m20250106_000001_media_files_stereo_format;
 mod m20250107_000001_devices;
 mod m20250108_000001_plugins;
+mod m20250109_000001_rom_files;
+mod m20250110_000001_dedupe_scans;
 
 pub struct Migrator;
 
@@ -28,6 +30,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20250106_000001_media_files_stereo_format::Migration),
             Box::new(m20250107_000001_devices::Migration),
             Box::new(m20250108_000001_plugins::Migration),
+            Box::new(m20250109_000001_rom_files::Migration),
+            Box::new(m20250110_000001_dedupe_scans::Migration),
         ]
     }
 }

@@ -70,14 +70,88 @@ pub fn App() -> Element {
 #[cfg(not(target_arch = "wasm32"))]
 #[component]
 fn StartupGate() -> Element {
+    // A stored address is only good while the server is still there.
+    //
+    // Trusting it unconditionally is what turned one bad guess into a
+    // permanent break: an address saved when the server was reachable a
+    // different way — a virtual adapter, an old port, a machine that has since
+    // moved — kept being used forever, and the wizard that would have found
+    // the server again was never reached because a config file existed.
+    //
+    // So the stored address has to answer. If it does not, this falls back to
+    // the wizard, which browses for servers and lists what it finds.
     let mut ready = use_signal(|| {
-        client_prefs::first_run_completed() && server_config::load().is_some()
+        client_prefs::first_run_completed()
+            && server_config::load().is_some_and(|config| server_responds(&config.base_url))
     });
 
     if *ready.read() {
         rsx! { Router::<Route> {} }
     } else {
         rsx! { FirstRunWizard { on_finished: move |_| ready.set(true) } }
+    }
+}
+
+/// Whether the server at `base_url` is actually there, in one short connect.
+///
+/// A TCP connect rather than a request: the question is only "is anything
+/// listening", the answer arrives in milliseconds, and it needs no runtime —
+/// this runs before the app has one. The budget is deliberately small because
+/// it sits between the user and their library on every launch.
+#[cfg(not(target_arch = "wasm32"))]
+fn server_responds(base_url: &str) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+
+    // `http://host:port` — split off the scheme, then the trailing path.
+    let without_scheme = base_url
+        .split_once("://")
+        .map(|(scheme, rest)| (scheme, rest))
+        .map(|(_, rest)| rest)
+        .unwrap_or(base_url);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let default_port = if base_url.starts_with("https") { 443 } else { 80 };
+    let with_port = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:{default_port}")
+    };
+
+    let Ok(mut addresses) = with_port.to_socket_addrs() else {
+        // A name that will not resolve is not a server that will answer.
+        return false;
+    };
+    addresses.any(|address| {
+        TcpStream::connect_timeout(&address, Duration::from_millis(600)).is_ok()
+    })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod startup_tests {
+    use super::*;
+
+    /// The reported failure: an address saved from a virtual adapter that
+    /// nothing answers on. It must be rejected so the wizard runs and lists
+    /// the servers actually on the network.
+    #[test]
+    fn an_address_nothing_listens_on_is_rejected() {
+        // Port 9 is discard; nothing serves HTTP there.
+        assert!(!server_responds("http://127.0.0.1:9"));
+    }
+
+    /// A hostname that cannot resolve is not a reachable server either.
+    #[test]
+    fn an_unresolvable_host_is_rejected() {
+        assert!(!server_responds("http://this-host-does-not-exist.invalid:8080"));
+    }
+
+    /// Malformed input must answer "no", never panic — this runs on every
+    /// launch, before anything else.
+    #[test]
+    fn a_malformed_address_is_rejected_without_panicking() {
+        for bad in ["", "://", "http://", "not a url"] {
+            assert!(!server_responds(bad), "{bad} should be rejected");
+        }
     }
 }
 

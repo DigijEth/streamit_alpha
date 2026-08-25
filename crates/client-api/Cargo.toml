@@ -28,6 +28,13 @@ serde_json = { workspace = true }
 # once and works unmodified on both targets.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gloo-net = { version = "0.6", default-features = false, features = ["http", "json"] }
+# Raw binary request bodies (ROM saves/save states) — the browser fetch API
+# takes a JS typed array, and `gloo-net`'s `RequestBuilder::body` takes
+# anything convertible to a `JsValue`, which a Rust byte slice is not.
+# Already in this target's dependency graph via `gloo-net`; declared
+# directly because Rust's extern-prelude rules mean it cannot be `use`d
+# otherwise.
+js-sys = "0.3"
 
 # Native-only. `streamit-secure-transport` supplies the trust-on-first-use
 # `rustls::ClientConfig` the desktop client's `reqwest` transport is built

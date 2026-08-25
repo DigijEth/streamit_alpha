@@ -83,6 +83,7 @@ pub fn AppShell() -> Element {
                     Link { class: "top-nav-link", to: Route::Home {}, "Home" }
                     Link { class: "top-nav-link", to: Route::BrowseMovies {}, "Movies" }
                     Link { class: "top-nav-link", to: Route::BrowseTv {}, "Shows" }
+                    GamesNavLink {}
                     Link { class: "top-nav-link", to: Route::MyList {}, "My List" }
                     Link { class: "top-nav-link", to: Route::Watched {}, "Watched" }
                 }
@@ -139,6 +140,9 @@ pub fn AppShell() -> Element {
                             SettingsMenuEntry {
                                 on_navigate: move |_| profile_menu_open.set(false),
                             }
+                            ControllerMenuEntry {
+                                on_navigate: move |_| profile_menu_open.set(false),
+                            }
                             AdminMenuEntry {
                                 is_admin,
                                 on_navigate: move |_| profile_menu_open.set(false),
@@ -166,6 +170,33 @@ pub fn AppShell() -> Element {
     }
 }
 
+/// The top nav's "My Games" entry, next to Movies and Shows because a ROM library
+/// is a library like the others rather than a mode the app switches into.
+///
+/// Two full implementations picked by target, the same compile-time component
+/// swap as `SettingsMenuEntry` below and for the same reason:
+/// `Route::RomLibrary` is declared `#[cfg(not(target_arch = "wasm32"))]`
+/// (emulation runs in the desktop app), so on wasm32 there is no variant to
+/// name and a runtime check could not compile.
+#[cfg(not(target_arch = "wasm32"))]
+#[component]
+fn GamesNavLink() -> Element {
+    rsx! {
+        Link { class: "top-nav-link", to: Route::RomLibrary {}, "My Games" }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[component]
+fn GamesNavLink() -> Element {
+    // The web build has a games section too now — browse-only, since a
+    // browser cannot launch anything, but the library itself is server-side
+    // and there was no reason to hide it from the admin UI.
+    rsx! {
+        Link { class: "top-nav-link", to: Route::RomLibrary {}, "My Games" }
+    }
+}
+
 /// The profile menu's "Playback settings" entry. Same compile-time
 /// component swap as `AdminMenuEntry` below and for the mirror-image reason:
 /// `Route::ClientSettings` is declared `#[cfg(not(target_arch = "wasm32"))]`
@@ -188,6 +219,37 @@ fn SettingsMenuEntry(on_navigate: EventHandler<()>) -> Element {
 #[cfg(target_arch = "wasm32")]
 #[component]
 fn SettingsMenuEntry(on_navigate: EventHandler<()>) -> Element {
+    let _ = on_navigate;
+    rsx! { Fragment {} }
+}
+
+/// The profile menu's "Controllers" entry, beside the playback settings
+/// because both are this install's own preferences rather than the server's.
+///
+/// Shown unconditionally on desktop rather than only when a controller is
+/// plugged in: the screen is also where the input backend and raw-HID access
+/// are chosen, and a menu entry that appears and disappears with a USB cable
+/// is one a player cannot find twice. Same compile-time component swap as
+/// `SettingsMenuEntry` above, and for the same reason —
+/// `Route::ControllerSettings` is declared
+/// `#[cfg(not(target_arch = "wasm32"))]`, so on wasm32 there is no variant to
+/// name and a runtime check could not compile.
+#[cfg(not(target_arch = "wasm32"))]
+#[component]
+fn ControllerMenuEntry(on_navigate: EventHandler<()>) -> Element {
+    rsx! {
+        Link {
+            class: "top-nav-profile-menu-item",
+            to: Route::ControllerSettings {},
+            onclick: move |_| on_navigate.call(()),
+            "Controllers"
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[component]
+fn ControllerMenuEntry(on_navigate: EventHandler<()>) -> Element {
     let _ = on_navigate;
     rsx! { Fragment {} }
 }
