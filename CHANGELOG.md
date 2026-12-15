@@ -27,7 +27,7 @@ This repository builds two apps, and each entry says which one it affects:
   firmware) and waking one from rest mode (`WAKEUP`). `cargo run -p
   ps-remote-play --example discover` lists the consoles on this network.
   Verified against a real PS5 on the LAN. It takes an optional target
-  address, since with a VPN active (NordLynx here) `255.255.255.255` leaves
+  address, since with a VPN adapter installed `255.255.255.255` can leave
   through the VPN and reaches no console; the network's own broadcast
   address works.
 - **Client:** `ps-remote-play` step 4: session control for PS5 and PS4: the
@@ -35,6 +35,12 @@ This repository builds two apps, and each entry says which one it affects:
   fields, and the binary control channel after it (heartbeats answered,
   sign-in passcode, session ready, rest mode, resync on a garbled stream).
   Tested end to end against a simulated console on loopback.
+- **Client:** `ps-remote-play` pairing (`/sess/rgst`): the PIN route (the
+  8-digit code from Settings › System › Remote Play › Pair Device, plus
+  the PSN account id) and the account route, and the pairing record it
+  returns. `cargo run -p ps-remote-play --example pair -- <console ip> <PIN>
+  <account id>` pairs and saves the record to the user's own config folder;
+  nothing about a user's console is stored in the app.
 - **Client:** `ps-remote-play` step 3: the session key derivation for PS5
   and PS4, the per-field context keys, the streaminfo IV, and pairing
   crypto for both routes: PIN (the 8-digit code on the console) and account
@@ -122,7 +128,7 @@ This repository builds two apps, and each entry says which one it affects:
   without the flag are still reached over HTTP.
 - **Server:** The tray's "Open Web UI" link uses `https://`.
 - **Client:** Core downloads run in the background, so the window no longer freezes while
-  a core installs. The button reads "Downloading core bundle…" when a stable
+  a core installs. The button reads "Downloading core bundleâ¦" when a stable
   install needs the one-time bundle download.
 - **Client:** macOS installs cores from nightly builds only, since libretro publishes no
   stable core bundle for macOS; the installer says so instead of offering a

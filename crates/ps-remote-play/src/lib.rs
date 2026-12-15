@@ -27,6 +27,7 @@
 //!   from rest mode (`WAKEUP`), for PS5 and PS4.
 //! - [`control`]: the encrypted HTTP header fields of session control
 //!   (spec §2.1) and the streaminfo cipher (§4.3).
+//! - [`pairing`]: pairing with a console (`/sess/rgst`), by PIN or account.
 //! - [`session`]: the `/sess/init` and `/sess/ctrl` handshake on TCP 9295
 //!   and the binary control channel after it.
 //! - [`stream`]: ephemeral ECDH, the per-direction key schedule and the
@@ -35,6 +36,7 @@
 pub mod constants;
 pub mod control;
 pub mod discovery;
+pub mod pairing;
 pub mod registration;
 pub mod session;
 pub mod primitives;

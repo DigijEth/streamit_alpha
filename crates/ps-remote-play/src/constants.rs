@@ -49,6 +49,8 @@ pub struct InteropConstants {
     pub ctx_fallback_zero: Option<[u8; 16]>,
     /// PS3 Remote Play's three session keys.
     pub ps3_keys: Option<crate::ps3::Ps3SessionKeys>,
+    /// The `Client-Type` value pairing declares: 64 hex digits, sent as text.
+    pub client_type: Option<String>,
 }
 
 /// Why a constants file could not be used.
@@ -77,6 +79,7 @@ struct RawFile {
     #[serde(default)]
     context_keys: RawContextKeys,
     ps3_session_keys: Option<RawPs3Keys>,
+    client_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +141,19 @@ impl InteropConstants {
                     }
                     _ => None,
                 },
+            },
+            client_type: match raw.client_type {
+                None => None,
+                Some(text) => {
+                    let text = text.trim().to_ascii_lowercase();
+                    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(ConstantsError::Field {
+                            field: "clientType",
+                            problem: "expected 64 hex digits".into(),
+                        });
+                    }
+                    Some(text)
+                }
             },
         })
     }
@@ -206,6 +222,7 @@ pub(crate) mod tests {
             ctx_selector_zero: Some([0xc1; 16]),
             ctx_fallback_zero: Some([0xd1; 16]),
             ps3_keys: None,
+            client_type: Some("ab".repeat(32)),
         }
     }
 
@@ -217,15 +234,17 @@ pub(crate) mod tests {
         assert!(c.has_ps5(), "PS5 tables");
         assert!(c.has_ps4(), "PS4 tables");
         assert!(c.has_ps3(), "PS3 session keys");
+        assert!(c.client_type.is_some(), "pairing's Client-Type");
     }
 
     #[test]
     fn a_file_in_ripcords_format_loads() {
         let t = "ab".repeat(512);
         let k = "cd".repeat(16);
+        let ct = "ef".repeat(32);
         let json = format!(
             r#"{{"kdfTable1":"{t}","kdfTable2":"{t}","registrationTable":"{t}","materialWrapTable":"{t}",
-                "selectorOffset":397,"clientType":"ignored","contextKeys":{{"selectorOne":"{k}"}}}}"#
+                "selectorOffset":397,"clientType":"{ct}","contextKeys":{{"selectorOne":"{k}"}}}}"#
         );
         let c = InteropConstants::parse(&json).unwrap();
         assert_eq!(c.kdf_table1.unwrap()[0], 0xab);
