@@ -14,6 +14,11 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Docs:** `docs/XBCL_DESIGN.md`, the design for StreamIt's Xbox compatibility
+  layer (XBCL, in Rust): a Wine-style layer that runs Xbox One/Series games the
+  user owns on a Windows PC, powering a future Xbox channel. Covers scope,
+  crates, the two run modes (server does everything; server and client split
+  by upscaling) and the build phases. Design only; no code yet.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS
