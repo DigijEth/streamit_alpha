@@ -56,3 +56,15 @@ serde_json = "1"
 # is a no-op on native targets. Needed to keep `api-types` wasm32-buildable.
 uuid = { version = "1", features = ["v4", "serde", "js"] }
 time = { version = "0.3", features = ["serde", "serde-well-known", "macros"] }
+
+# Build scripts and proc-macros are compiled unoptimised by default, in release
+# builds too. `ffmpeg-sys-next`'s build script runs bindgen over every FFmpeg
+# header, and unoptimised bindgen recurses deeply enough to overflow the 1 MB
+# main-thread stack Windows gives it (STATUS_STACK_OVERFLOW) with the FFmpeg
+# 9.1 headers. Optimising build-time code fixes that without touching how the
+# apps themselves are compiled, and makes Dioxus's proc-macros faster too.
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.release.build-override]
+opt-level = 3

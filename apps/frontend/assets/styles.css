@@ -403,7 +403,12 @@ table {
 }
 
 .top-nav {
-  overflow: hidden;
+  /* Clip sideways only. A plain `overflow: hidden` here also clipped the
+     profile dropdown, which hangs below the bar, so its items were cut off
+     and unclickable. `clip` (unlike `hidden`) lets the other axis stay
+     `visible`. */
+  overflow-x: clip;
+  overflow-y: visible;
   position: sticky;
   top: 0;
   z-index: 40;
@@ -1295,7 +1300,9 @@ table {
   gap: var(--space-5);
   padding: var(--space-6);
   border-radius: var(--radius-lg);
-  overflow: hidden;
+  /* No `overflow: hidden` here: the gear menu (`.item-actions-menu`) drops
+     down past the header's bottom edge and was being clipped. The rounded
+     corners are kept by clipping the backdrop itself instead. */
   background: var(--color-surface);
   border: 1px solid var(--color-border);
 }
@@ -1304,6 +1311,8 @@ table {
   position: absolute;
   inset: 0;
   z-index: 0;
+  border-radius: inherit;
+  overflow: hidden;
 }
 .item-backdrop img {
   width: 100%;
@@ -5057,4 +5066,25 @@ table {
   border-radius: var(--radius-sm);
   background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
+}
+
+/* ── Core installer: release channel and archived builds ────────────────
+   Stable is the default; the checkbox opts into nightlies. The tag marks a
+   core installed from an older stable release because libretro no longer
+   publishes it (DuckStation), so nobody mistakes it for a current build. */
+.core-channel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+.core-channel input { cursor: pointer; }
+.core-channel-hint { margin-top: var(--space-1); }
+.core-choice-tag {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  padding: 0.1em 0.45em;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
 }

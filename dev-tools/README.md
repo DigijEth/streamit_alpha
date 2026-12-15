@@ -8,30 +8,42 @@ at the repo root points at them via `~/.streamit-dev-tools/` (i.e.
 `C:\Users\<you>\.streamit-dev-tools\`), so any machine building this repo
 needs that directory populated the same way once.
 
-## 1. FFmpeg dev package → `~/.streamit-dev-tools/ffmpeg-n9.0-win64-lgpl-shared/`
+## 1. FFmpeg dev package → `~/.streamit-dev-tools/ffmpeg-n9.1-win64-lgpl-shared/`
 
 `ffmpeg-sys-next` needs FFmpeg's headers + import libs (`.lib`) + runtime
 DLLs to link against — not the same thing as `ffmpeg.exe`/`ffprobe.exe`
 (those are just CLI tools; this is the actual C library).
 
 - **Source**: BtbN/FFmpeg-Builds — https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest
-- **Exact file**: `ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip`
-- **Direct URL**: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-win64-lgpl-shared-9.0.zip
-- **Why this exact one, not `master-latest`**: the `n9.0` tag is
-  version-matched to `ffmpeg-next`/`ffmpeg-sys-next` 9.0.0 (what
-  `crates/streamit-media-player/Cargo.toml` pins) and to the FFmpeg version
-  already bundled in `installer/bundled-deps/` for the server's
-  `ffmpeg.exe`/`ffprobe.exe`. The rolling `master-latest` build was tried
-  first and doesn't work cleanly — it's ahead of any tagged `ffmpeg-next`
-  release, causing dozens of "non-exhaustive match"/"cannot find value"
-  compile errors from renamed/added enum variants across `ffmpeg-next`'s
-  own source (real upstream API drift, not a bug in this project's code).
-- Extract the zip; the resulting `ffmpeg-n9.0-latest-win64-lgpl-shared-9.0/`
+- **Exact file**: `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip`
+- **Direct URL**: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip
+- **The FFmpeg minor version must match `ffmpeg-sys-next`'s** (in
+  `Cargo.lock`; currently 9.1.1, with `ffmpeg-next` 9.1.0). Each FFmpeg
+  minor can add types to its hardware-context headers that only the matching
+  `ffmpeg-sys-next` knows how to stand in for. FFmpeg 9.1 headers with
+  `ffmpeg-sys-next` 9.0 fail in bindgen on `hwcontext_cuda.h`
+  (`unknown type name 'CUDA_ARRAY3D_DESCRIPTOR'` / `'CUarray'`). Likewise the
+  rolling `master-latest` build is ahead of any tagged `ffmpeg-next` and
+  produces dozens of "non-exhaustive match" errors — don't use it.
+- **When BtbN moves on**: the `latest` release only keeps the newest build of
+  each FFmpeg branch (n9.0 disappeared this way in December 2026). When the
+  file above is gone, take the newest `nX.Y-…-lgpl-shared` zip, run
+  `cargo update -p ffmpeg-next -p ffmpeg-sys-next` so the crates match it,
+  and update this section, `.cargo/config.toml`'s `FFMPEG_DIR`, and the
+  DLL names in `installer/streamit-client.iss` if their major numbers changed.
+- Extract the zip; the resulting `ffmpeg-n9.1-latest-win64-lgpl-shared-9.1/`
   folder (containing `bin/`, `lib/`, `include/`) should be placed/renamed to
-  `~/.streamit-dev-tools/ffmpeg-n9.0-win64-lgpl-shared/`.
+  `~/.streamit-dev-tools/ffmpeg-n9.1-win64-lgpl-shared/`.
 - **Verify**: archive SHA-256 should be
-  `5f85d0374f1d68196654c08f60a6655be7e7e0bae4b23f17f654494b70e8a265`
-  (checked against the release's own `checksums.sha256`).
+  `98c78677f98c0088b0d777793841aeb3776ae1d0f8b38cb0459333a8b85ed24f`
+  (checked against the release's own `checksums.sha256`, December 2026).
+- **Running the client or its tests from `target/`** needs the DLLs findable:
+  put `~/.streamit-dev-tools/ffmpeg-n9.1-win64-lgpl-shared/bin` on `PATH`
+  first. Without it the test binary exits before running anything, and
+  `cargo test` only reports `error: test failed`.
+- The DLL names are unchanged from 9.0 (`avcodec-63`, `avformat-63`,
+  `avutil-61`, `swscale-10`, `swresample-7`, `avfilter-12`, `avdevice-63`),
+  so the client installer needed no change.
 
 ## 2. libclang 18.1.1 → `~/.streamit-dev-tools/libclang-18.1.1/`
 

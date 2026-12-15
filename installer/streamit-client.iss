@@ -95,7 +95,7 @@ Source: "{#MyIconFile}"; DestDir: "{app}"; DestName: "streamit.ico"; Flags: igno
 ; links against at runtime (avcodec/avformat/avutil/swscale/swresample) plus
 ; avfilter/avdevice, which those pull in as their own dependencies. See
 ; bundled-deps\SOURCES.md for exact provenance/version/checksums - same
-; FFmpeg release (n9.0) as the server installer's ffmpeg.exe/ffprobe.exe.
+; FFmpeg release as the build links against (n9.1 - see dev-tools\README.md).
 Source: "{#MyBundledDepsDir}\avcodec-63.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyBundledDepsDir}\avformat-63.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyBundledDepsDir}\avutil-61.dll"; DestDir: "{app}"; Flags: ignoreversion

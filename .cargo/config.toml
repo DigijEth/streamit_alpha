@@ -13,9 +13,9 @@
 [env]
 # FFmpeg dev package (headers + import libs + DLLs) that `ffmpeg-sys-next`
 # links against — see `dev-tools/README.md` for exactly which archive this
-# came from and why (must match the FFmpeg version already bundled with the
-# installers, currently n9.0).
-FFMPEG_DIR = { value = "C:/Users/mdavi/.streamit-dev-tools/ffmpeg-n9.0-win64-lgpl-shared", force = false }
+# came from and why (must match the `ffmpeg-sys-next` minor version in
+# Cargo.lock, currently 9.1).
+FFMPEG_DIR = { value = "C:/Users/mdavi/.streamit-dev-tools/ffmpeg-n9.1-win64-lgpl-shared", force = false }
 # `bindgen`'s libclang, pinned to 18.1.1 rather than whatever's newest on
 # this machine's PATH (LLVM 22.1.0 as of this writing) — that newer clang
 # has a real struct-layout computation bug when parsing headers for the
