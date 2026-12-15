@@ -26,6 +26,8 @@ pub fn is_peripheral_address(addr: u32) -> bool {
     matches!(addr >> 20, 0xFE8 | 0xFEC | 0xFED | 0xFEF)
 }
 
+const AC97_GLOBAL_STATUS: u32 = 0xFEC0_0130;
+const AC97_POWER_STATUS: u32 = 0xFEC0_0024; // the 16-bit register at +0x26 sits in this word
 /// See the note where it is read.
 const APU_FRONT_END_STATUS: u32 = 0xFE82_0010;
 
@@ -100,6 +102,8 @@ pub struct Peripherals {
     pub trace: Vec<Access>,
     pub accesses: u64,
     pub counts: HashMap<u32, u64>,
+    /// The most recent accesses (a ring), for when a game is stuck on one.
+    pub recent: std::collections::VecDeque<Access>,
 }
 
 const TRACE_LIMIT: usize = 100;
@@ -134,10 +138,17 @@ impl Peripherals {
         let whole = match Self::usb(aligned) {
             Some((n, off)) => self.ohci[n].read(off),
             // The audio chip's front-end processor: DirectSound's start-up spins on this
-            // until it reads 0x20 or more (the front end has finished booting). We
+            // until it reads 0x20 or more (the front end has finished booting), and later
+            // compares it (divided by 4) with three times a voice count, so it also stands
+            // for "free room in the command queue" and has to be big. We
             // report it already well past that. (The register's meaning is inferred
             // from that loop, not documented.)
-            None if aligned == APU_FRONT_END_STATUS => 0x40,
+            None if aligned == APU_FRONT_END_STATUS => 0x1000,
+            // The AC'97 audio codec: "primary codec ready" in the global status register
+            // (bit 8), and "all sections ready" (low four bits) in the codec's power
+            // status register. DirectSound waits for both before it will start.
+            None if aligned == AC97_GLOBAL_STATUS => self.plain.get(&aligned).copied().unwrap_or(0) | 0x100,
+            None if aligned == AC97_POWER_STATUS => 0x000F_0000, // the register is the upper half of this word
             None => self.plain.get(&aligned).copied().unwrap_or(0),
         } >> shift;
         let value = match size {
@@ -167,7 +178,15 @@ impl Peripherals {
             }
             None => {
                 let old = self.plain.get(&aligned).copied().unwrap_or(0);
-                self.plain.insert(aligned, merged(old));
+                let mut new = merged(old);
+                // The AC'97 bus-master control registers (one each for audio in, audio
+                // out, microphone and digital out, at +0x0B, +0x1B, +0x2B and +0x7B of the 0xFEC00100 block)
+                // have a "reset registers" bit (bit 1) that the hardware clears when the
+                // reset is done. Games write it and spin until it drops.
+                if matches!(aligned, 0xFEC0_0108 | 0xFEC0_0118 | 0xFEC0_0128 | 0xFEC0_0178) {
+                    new &= !(0x02 << 24);
+                }
+                self.plain.insert(aligned, new);
             }
         }
         self.record(Access { addr, size, value, write: true });
@@ -176,6 +195,10 @@ impl Peripherals {
     fn record(&mut self, a: Access) {
         self.accesses += 1;
         *self.counts.entry(a.addr & !3).or_insert(0) += 1;
+        if self.recent.len() == 16 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(a);
         if self.trace.len() < TRACE_LIMIT {
             self.trace.push(a);
         }
@@ -223,6 +246,20 @@ mod tests {
     fn the_audio_front_end_reports_booted() {
         let mut p = Peripherals::new();
         assert!(p.read(0xFE82_0010, 4) >= 0x20);
+    }
+
+    #[test]
+    fn the_audio_reset_bit_clears_itself() {
+        let mut p = Peripherals::new();
+        p.write(0xFEC0_011B, 1, 0x02); // reset registers, on the "audio out" control
+        assert_eq!(p.read(0xFEC0_011B, 1) & 0x02, 0);
+    }
+
+    #[test]
+    fn the_audio_codec_reports_ready() {
+        let mut p = Peripherals::new();
+        assert_eq!(p.read(0xFEC0_0130, 4) & 0x100, 0x100);
+        assert_eq!(p.read(0xFEC0_0026, 2) & 0xF, 0xF);
     }
 
     #[test]

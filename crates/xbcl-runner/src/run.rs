@@ -77,6 +77,11 @@ struct Runtime {
     /// Kernel calls that failed (an error status, or an allocator giving back null): the
     /// likeliest reason a game later goes wrong.
     failures: Mutex<Vec<String>>,
+    /// What each guest thread was last seen doing: "in X" while a kernel call is running
+    /// (so a thread stuck in a wait shows up), "after X" once it returned.
+    thread_doing: Mutex<HashMap<u32, String>>,
+    /// Guest thread id -> Windows thread id, so the report can sample where a thread is.
+    native_ids: Mutex<HashMap<u32, u32>>,
     calls: AtomicU64,
     /// Ids for DPC worker threads (kept far from the game's own thread ids).
     next_dpc_id: AtomicU32,
@@ -241,7 +246,10 @@ fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
     // SAFETY: the stub built `args` on the stack, with at least this many words.
     let argv: Vec<u32> = (0..count).map(|i| unsafe { args.add(i).read_unaligned() }).collect();
     let id = CURRENT.with(Cell::get);
+    let call_name = export.map_or("<unknown>", |e| e.name);
+    rt.thread_doing.lock().unwrap_or_else(|e| e.into_inner()).insert(id, format!("in {call_name}({:x?})", &argv[..argv.len().min(6)]));
     let out = rt.shared.call(id, ordinal, &argv);
+    rt.thread_doing.lock().unwrap_or_else(|e| e.into_inner()).insert(id, format!("after {call_name}"));
     rt.pump_events();
 
     rt.calls.fetch_add(1, Ordering::Relaxed);
@@ -338,6 +346,33 @@ fn module_at(addr: u32) -> String {
     }
 }
 
+extern "system" {
+    fn OpenThread(access: u32, inherit: i32, id: u32) -> isize;
+    fn SuspendThread(h: isize) -> u32;
+    fn ResumeThread(h: isize) -> u32;
+    fn GetThreadContext(h: isize, ctx: *mut u32) -> i32;
+    fn CloseHandle(h: isize) -> i32;
+}
+
+/// Briefly pauses a thread and reads where it is executing.
+fn sample_eip(native_id: u32) -> Option<u32> {
+    // 0x0002 suspend/resume, 0x0008 get context.
+    // SAFETY: ordinary Win32 calls on a thread handle we open and close here; the
+    // context buffer is 716 bytes (an x86 CONTEXT) with the flags word first.
+    unsafe {
+        let h = OpenThread(0x000A, 0, native_id);
+        if h == 0 {
+            return None;
+        }
+        let mut ctx = [0u32; 179];
+        ctx[0] = 0x0001_0001; // CONTEXT_CONTROL
+        let ok = SuspendThread(h) != u32::MAX && GetThreadContext(h, ctx.as_mut_ptr()) != 0;
+        ResumeThread(h);
+        CloseHandle(h);
+        ok.then_some(ctx[46]) // Eip
+    }
+}
+
 /// Locks a mutex, waiting up to a second; `None` if something still holds it.
 fn try_lock_for<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
     for _ in 0..200 {
@@ -392,7 +427,11 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
     // Games hand these addresses to the GPU, so they have to be real. The first
     // 64 KB is left alone (the real kernel keeps its own tables there).
     const RAM_BASE: u32 = 0x8000_0000;
-    host::alloc(RAM_BASE, 64 * MB).ok_or("couldn't map the console's 64 MB of RAM at 0x80000000 (is this build large-address-aware?)")?;
+    /// The same RAM again, write-combined: where games put textures and command buffers.
+    const RAM_ALIAS: u32 = 0xF000_0000;
+    if !host::map_ram(64 * MB, &[RAM_BASE, RAM_ALIAS]) {
+        return Err("couldn't map the console's 64 MB of RAM at 0x80000000 and 0xF0000000 (is this build large-address-aware?)".into());
+    }
     let contiguous = (RAM_BASE + 0x1_0000, RAM_BASE + 64 * MB as u32);
     let virtual_range = region(64 * MB, "virtual memory")?;
 
@@ -473,7 +512,10 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         .map_err(|e| format!("couldn't start the warm-up thread: {e}"))?
         .join()
         .map_err(|_| "the instruction decoder failed to start".to_string())?;
-    // 5. Go.
+    // Timers and DPCs are only checked when the kernel is called, and a game spinning in
+    // its own code (waiting for a timer's DPC to set a flag, say) never calls it. So a
+    // background beat does the checking every millisecond.
+        // 5. Go.
     install_crash_handler();
     let runtime = Runtime {
         shared: SharedKernel::new(kernel, HostMemory),
@@ -482,6 +524,8 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         stop_changed: Condvar::new(),
         recent: Mutex::new(VecDeque::new()),
         failures: Mutex::new(Vec::new()),
+        thread_doing: Mutex::new(HashMap::new()),
+        native_ids: Mutex::new(HashMap::new()),
         calls: AtomicU64::new(0),
         next_dpc_id: AtomicU32::new(0x1000),
         tls_template,
@@ -495,6 +539,14 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         regions: vec![("game image", xbe.base_addr, xbe.base_addr + image.len() as u32), ("kernel pool", pool.0, pool.1), ("virtual memory", virtual_range.0, virtual_range.1), ("console RAM", contiguous.0, contiguous.1)],
     };
     RUNTIME.set(runtime).map_err(|_| "the runner can only run one game per process")?;
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_millis(1));
+        if REPORTING.load(Ordering::Relaxed) {
+            return;
+        }
+        rt().shared.with(|k, mem| k.expire_timers(mem));
+        rt().pump_events();
+    });
     spawn_guest_thread(ThreadSpec { id: 1, start_routine: xbe.entry_point, context: 0, system_routine: 0, tls_size: 0, suspended: false }, true);
 
     // 6. Wait for it to end, or for the time to run out.
@@ -524,6 +576,16 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         }
         Some(Stop::Crashed(why)) => {
             let _ = writeln!(out, "Result: {why}");
+        }
+    }
+    // Where is each thread right now? Pause it briefly and read its instruction pointer.
+    {
+        let ids: Vec<(u32, u32)> = rt.native_ids.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&a, &b)| (a, b)).collect();
+        for (guest, native) in ids {
+            let samples: Vec<u32> = (0..5).filter_map(|_| { let s = sample_eip(native); std::thread::sleep(Duration::from_millis(7)); s }).collect();
+            if !samples.is_empty() {
+                let _ = writeln!(out, "Thread t{guest} instruction pointer samples: {}", samples.iter().map(|e| rt.where_is(*e)).collect::<Vec<_>>().join(", "));
+            }
         }
     }
     let _ = writeln!(out, "Kernel calls made: {}", rt.calls.load(Ordering::Relaxed));
@@ -556,6 +618,7 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
             if hw.accesses > 0 {
                 let _ = writeln!(out, "Other hardware register accesses: {}", hw.accesses);
                 let _ = writeln!(out, "  last access came from eip={:#x}", rt.last_periph_eip.load(Ordering::Relaxed));
+                let _ = writeln!(out, "  most recent: {}", hw.recent.iter().map(|a| format!("{}{:#x}={:#x}", if a.write { "w" } else { "r" }, a.addr, a.value)).collect::<Vec<_>>().join(" "));
                 let _ = writeln!(out, "  busiest: {}", hw.busiest(5).iter().map(|(a, c)| format!("{a:#x} x{c}")).collect::<Vec<_>>().join(", "));
                 for a in hw.trace.iter().take(30) {
                     let _ = writeln!(out, "  {} {:#010x} ({} byte{}) {:#x}", if a.write { "write" } else { "read " }, a.addr, a.size, if a.size == 1 { "" } else { "s" }, a.value);
@@ -590,6 +653,15 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
             for line in f.iter() {
                 let _ = writeln!(out, "  {line}");
             }
+        }
+    }
+    {
+        let t = rt.thread_doing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<_> = t.keys().copied().collect();
+        ids.sort();
+        let _ = writeln!(out, "Threads:");
+        for id in ids {
+            let _ = writeln!(out, "  t{id}: {}", t[&id]);
         }
     }
     let _ = writeln!(out, "Last kernel calls:");
@@ -892,6 +964,9 @@ fn install_view(xbox: View) {
     xbox[1] = base as u32; // self pcr: the FS base
     xbox[3] = windows[3] << 8;
     VIEWS.with(|v| v.set(Some((xbox, windows))));
+    if let Some(rt) = RUNTIME.get() {
+        rt.native_ids.lock().unwrap_or_else(|e| e.into_inner()).insert(CURRENT.with(Cell::get), windows[3]);
+    }
 }
 
 fn to_xbox() {

@@ -55,6 +55,8 @@ const FILE_APPEND_DATA: u32 = 0x0004;
 
 // ---- FILE_INFORMATION_CLASS values we handle
 const FILE_STANDARD_INFORMATION: u32 = 5;
+/// A file's unique id on its volume (we hash the path; it only has to be stable and nonzero).
+const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_NETWORK_OPEN_INFORMATION: u32 = 34;
@@ -419,6 +421,15 @@ impl Kernel {
         };
         let mut b = Vec::new();
         match class {
+            // FileFsVolumeInformation: creation time, serial number, label length (0:
+            // no label), "supports objects" flag, then the label itself (empty). The
+            // serial is made up; games only compare it with itself.
+            1 => {
+                b.extend_from_slice(&0u64.to_le_bytes());
+                b.extend_from_slice(&0x584243C0u32.to_le_bytes());
+                b.extend_from_slice(&0u32.to_le_bytes());
+                b.extend_from_slice(&[0u8; 8]);
+            }
             // FileFsSizeInformation: total units, free units, sectors per unit, bytes per sector.
             3 => {
                 let (total, free): (u64, u64) = if drive == 'D' { (0x0004_0000, 0) } else { (524_288, 480_000) };
@@ -458,6 +469,12 @@ impl Kernel {
                 b[16..20].copy_from_slice(&1u32.to_le_bytes()); // NumberOfLinks
                 b[21] = u8::from(directory); // DeletePending is b[20], always 0
                 (STANDARD_INFO_LEN, b)
+            }
+            FILE_INTERNAL_INFORMATION => {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                host.hash(&mut h);
+                (8, (h.finish() | 1).to_le_bytes().to_vec())
             }
             FILE_POSITION_INFORMATION => (8, pos.to_le_bytes().to_vec()),
             FILE_NETWORK_OPEN_INFORMATION => (NETWORK_OPEN_INFO_LEN, network_open_info(size, directory)),

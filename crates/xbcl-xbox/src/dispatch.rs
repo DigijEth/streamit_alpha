@@ -120,7 +120,7 @@ impl Kernel {
 
     /// Fires every timer whose time has come: marks it signaled and queues
     /// its DPC. Called before each kernel call and each wait poll.
-    pub(crate) fn expire_timers(&mut self, mem: &mut dyn GuestMemory) {
+    pub fn expire_timers(&mut self, mem: &mut dyn GuestMemory) {
         if self.timers.is_empty() {
             return;
         }
