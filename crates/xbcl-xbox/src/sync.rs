@@ -140,8 +140,14 @@ impl Kernel {
     pub(crate) fn io_create_device(&mut self, mem: &mut dyn GuestMemory, driver: u32, extension: u32, out: u32) -> Outcome {
         let Some(device) = self.pool.alloc(0x80 + extension, 16) else { return Outcome::Return(STATUS_NO_MEMORY) };
         mem.write(device, &vec![0u8; (0x80 + extension) as usize]);
-        mem.write_u32(device + 4, driver); // DeviceObject.DriverObject (after the type/size header)
-        mem.write_u32(device + 0x2C, device + 0x80); // DeviceExtension
+        // DEVICE_OBJECT: type and size, reference count, driver, "mounted or self" (itself), current
+        // IRP, flags, then the device extension pointer at +0x18.
+        mem.write_u16(device, 3);
+        mem.write_u16(device + 2, 0x80);
+        mem.write_u32(device + 4, 1);
+        mem.write_u32(device + 8, driver);
+        mem.write_u32(device + 0xC, device);
+        mem.write_u32(device + 0x18, device + 0x80);
         Outcome::Return(if out != 0 && mem.write_u32(out, device) { STATUS_SUCCESS } else { STATUS_INVALID_PARAMETER })
     }
 }

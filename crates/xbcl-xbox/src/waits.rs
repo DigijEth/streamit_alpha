@@ -56,6 +56,8 @@ pub enum WaitTarget {
     CriticalSection(u32),
     /// A `KEVENT`/`KTIMER` in guest memory (the `Ke*` family).
     Dispatcher(u32),
+    /// Several `Ke*` objects, any or all of them.
+    DispatcherSet { addrs: Vec<u32>, wait_all: bool },
 }
 
 /// A wait the kernel couldn't finish on the spot.
@@ -147,6 +149,24 @@ impl Kernel {
                 } else if let Some(i) = flags.iter().position(|&s| s) {
                     self.consume(handles[i]);
                     return WaitPoll::Ready(i as u32); // STATUS_WAIT_0 + i
+                }
+                WaitPoll::Pending
+            }
+            WaitTarget::DispatcherSet { addrs, wait_all } => {
+                let state: Vec<Option<bool>> = addrs.iter().map(|&a| self.dispatcher_peek(mem, a)).collect();
+                if state.iter().any(Option::is_none) {
+                    return WaitPoll::Ready(STATUS_INVALID_PARAMETER);
+                }
+                if *wait_all {
+                    if state.iter().all(|s| *s == Some(true)) {
+                        for &a in addrs {
+                            self.dispatcher_try_acquire(mem, a);
+                        }
+                        return WaitPoll::Ready(STATUS_SUCCESS);
+                    }
+                } else if let Some(i) = state.iter().position(|s| *s == Some(true)) {
+                    self.dispatcher_try_acquire(mem, addrs[i]);
+                    return WaitPoll::Ready(i as u32);
                 }
                 WaitPoll::Pending
             }

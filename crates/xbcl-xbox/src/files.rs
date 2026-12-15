@@ -190,6 +190,21 @@ fn allocation_size(size: u64) -> u64 {
 }
 
 impl Kernel {
+    /// Turns a path the game gave into the file layer's `D:\x` form. A DOS-style path (`Y:\a`)
+    /// may name a drive the *game* made with `IoCreateSymbolicLink` (the dashboard re-points
+    /// `C:`, `Y:`, `X:` and `T:` to partitions and folders), so such a path is resolved through
+    /// the link when one exists; otherwise the letter is a plain drive.
+    fn to_vfs(&self, path: &str) -> Result<String, ()> {
+        if is_drive_path(path) {
+            let link = format!("\\??\\{}", &path[..2]);
+            if self.namespace.link_exists(&link) {
+                return self.namespace.resolve(&format!("\\??\\{path}")).map(|t| t.to_vfs_path()).map_err(|_| ());
+            }
+            return Ok(path.to_string());
+        }
+        self.namespace.resolve(path).map(|t| t.to_vfs_path()).map_err(|_| ())
+    }
+
     // -----------------------------------------------------------------------
     // Opening and creating
     // -----------------------------------------------------------------------
@@ -245,11 +260,7 @@ impl Kernel {
             let host = self.vfs.resolve_write(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
             return Ok((OpenFile { path: vpath, host, pos: 0, writable: true, directory: false }, FILE_OPENED));
         }
-        let vpath = if is_drive_path(path) {
-            path.to_string()
-        } else {
-            self.namespace.resolve(path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?.to_vfs_path()
-        };
+        let vpath = self.to_vfs(path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
         let existing = self.vfs.resolve_read(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
         let exists = existing.is_some();
         let is_dir = existing.as_ref().is_some_and(|p| p.is_dir());
@@ -536,12 +547,7 @@ impl Kernel {
             Ok(p) => p,
             Err(status) => return status,
         };
-        let vpath = if is_drive_path(&path) {
-            path.clone()
-        } else {
-            let Ok(target) = self.namespace.resolve(&path) else { return STATUS_OBJECT_PATH_NOT_FOUND };
-            target.to_vfs_path()
-        };
+        let Ok(vpath) = self.to_vfs(&path) else { return STATUS_OBJECT_PATH_NOT_FOUND };
         let host = match self.vfs.resolve_read(&vpath) {
             Ok(Some(host)) => host,
             Ok(None) => return STATUS_OBJECT_NAME_NOT_FOUND,

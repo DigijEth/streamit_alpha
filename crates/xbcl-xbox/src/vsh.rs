@@ -159,8 +159,8 @@ impl VertexProcessor {
             if o_mask != 0 {
                 let value = if field(w[3], 2, 1) == 0 { mac } else { ilu };
                 let address = field(w[3], 3, 8) as usize;
-                if field(w[3], 11, 1) == 0 {
-                    // output register
+                if field(w[3], 11, 1) != 0 {
+                    // output register (the ORB bit: 1 = an output register, 0 = a constant)
                     write_mask(&mut out.o[address & 15], value, o_mask);
                 } else {
                     // constant register (a program writing its own constants)
@@ -245,7 +245,7 @@ pub(crate) fn assemble(mac: u32, ilu: u32, a: (u32, u32, [u32; 4], bool), b: (u3
     let w1 = (ilu << 25) | (mac << 21) | (konst << 13) | (v << 9) | (u32::from(a_neg) << 8) | (a_swz[0] << 6) | (a_swz[1] << 4) | (a_swz[2] << 2) | a_swz[3];
     let w2 = (a_reg << 28) | (a_mux << 26) | (u32::from(b_neg) << 25) | (b_swz[0] << 23) | (b_swz[1] << 21) | (b_swz[2] << 19) | (b_swz[3] << 17) | (b_reg << 13) | (b_mux << 11)
         | (u32::from(c_neg) << 10) | (c_swz[0] << 8) | (c_swz[1] << 6) | (c_swz[2] << 4) | (c_swz[3] << 2) | (c_reg >> 2);
-    let w3 = ((c_reg & 3) << 30) | (c_mux << 28) | (mac_mask << 24) | (out_r << 20) | (o_mask << 12) | (address << 3) | u32::from(last);
+    let w3 = (1 << 11) | ((c_reg & 3) << 30) | (c_mux << 28) | (mac_mask << 24) | (out_r << 20) | (o_mask << 12) | (address << 3) | u32::from(last);
     [0, w1, w2, w3]
 }
 

@@ -38,6 +38,9 @@ pub const SET_CLEAR_RECT_HORIZONTAL: u32 = 0x1D98;
 pub const SET_CLEAR_RECT_VERTICAL: u32 = 0x1D9C;
 pub const SET_BEGIN_END: u32 = 0x17FC;
 pub const DRAW_ARRAYS: u32 = 0x1810;
+/// Indexed drawing: each word holds two 16-bit vertex numbers (0x1800) or one 32-bit number (0x1808).
+pub const ARRAY_ELEMENT16: u32 = 0x1800;
+pub const ARRAY_ELEMENT32: u32 = 0x1808;
 pub const SET_TRANSFORM_PROGRAM_LOAD: u32 = 0x1E9C;
 pub const SET_TRANSFORM_PROGRAM_START: u32 = 0x1EA0;
 pub const SET_TRANSFORM_CONSTANT_LOAD: u32 = 0x1EA4;
@@ -241,6 +244,15 @@ impl Kelvin {
                 self.vertices_seen += u64::from(data >> 24) + 1;
                 self.draw(mem, data & 0x00FF_FFFF, (data >> 24) + 1);
             }
+            ARRAY_ELEMENT16 => {
+                self.vertices_seen += 2;
+                self.element(mem, data & 0xFFFF);
+                self.element(mem, data >> 16);
+            }
+            ARRAY_ELEMENT32 => {
+                self.vertices_seen += 1;
+                self.element(mem, data);
+            }
             SET_BEGIN_END => {
                 // A "begin" (non-zero) starts collecting vertices; the matching "end" (zero)
                 // draws them all at once. Games split one big mesh into many draw calls of at
@@ -393,6 +405,19 @@ impl Kelvin {
             _ => return None,
         };
         Some(rgba.map(|c| f32::from(c) / 255.0))
+    }
+
+    /// One indexed vertex: fetch it, run it through the transform, add it to the pending run.
+    fn element(&mut self, mem: &mut dyn GuestMemory, index: u32) {
+        if self.primitive == 0 {
+            return;
+        }
+        let mut inputs = [[0.0f32; 4]; 16];
+        for (a, slot) in inputs.iter_mut().enumerate() {
+            *slot = self.fetch(mem, a, index);
+        }
+        let out = if self.fixed_function() { self.fixed_function_vertex(&inputs) } else { self.vp.run(&inputs) };
+        self.pending.push(out);
     }
 
     /// Draws `count` vertices starting at `start` as the current primitive type.

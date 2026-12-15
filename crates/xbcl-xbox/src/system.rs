@@ -119,6 +119,86 @@ impl Kernel {
         if mem.write(state, &st) && mem.write(data, &buf) { Outcome::Return(0) } else { Outcome::BadAddress }
     }
 
+    /// `XcKeyTable(cipher, table, key)`: the table is opaque to the game, so it just holds the cipher
+    /// number and the raw key (8 bytes for DES, 24 for triple DES).
+    pub(crate) fn xc_key_table(&mut self, mem: &mut dyn GuestMemory, cipher: u32, table: u32, key: u32) -> Outcome {
+        let len = if cipher == 0 { 8 } else { 24 };
+        let mut k = vec![0u8; len];
+        if !mem.read(key, &mut k) || !mem.write_u32(table, cipher) || !mem.write(table + 4, &k) {
+            return Outcome::BadAddress;
+        }
+        Outcome::Return(0)
+    }
+
+    fn cipher_key(mem: &dyn GuestMemory, table: u32) -> Option<Vec<u8>> {
+        let cipher = mem.read_u32(table)?;
+        let mut k = vec![0u8; if cipher == 0 { 8 } else { 24 }];
+        mem.read(table + 4, &mut k).then_some(k)
+    }
+
+    /// `XcBlockCrypt(cipher, out, in, table, op)` on one 8-byte block (op 1 = encrypt, 0 = decrypt).
+    pub(crate) fn xc_block_crypt(&mut self, mem: &mut dyn GuestMemory, out: u32, input: u32, table: u32, op: u32) -> Outcome {
+        let (Some(key), Some(mut block)) = (Self::cipher_key(mem, table), Some([0u8; 8])) else { return Outcome::BadAddress };
+        if !mem.read(input, &mut block) {
+            return Outcome::BadAddress;
+        }
+        let result = crypto::block_crypt(&key, block, op == 0);
+        if mem.write(out, &result) { Outcome::Return(0) } else { Outcome::BadAddress }
+    }
+
+    /// `XcBlockCryptCBC(cipher, length, out, in, table, op, feedback)`: cipher block chaining over
+    /// whole 8-byte blocks, the feedback buffer holding the running initialisation vector.
+    pub(crate) fn xc_block_crypt_cbc(&mut self, mem: &mut dyn GuestMemory, a: &dyn Fn(usize) -> u32) -> Outcome {
+        let (length, out, input, table, op, feedback) = (a(1), a(2), a(3), a(4), a(5), a(6));
+        let Some(key) = Self::cipher_key(mem, table) else { return Outcome::BadAddress };
+        let mut iv = [0u8; 8];
+        let mut data = vec![0u8; (length & !7) as usize];
+        if !mem.read(feedback, &mut iv) || !mem.read(input, &mut data) {
+            return Outcome::BadAddress;
+        }
+        let encrypt = op != 0;
+        for chunk in data.chunks_exact_mut(8) {
+            let block: [u8; 8] = chunk.try_into().unwrap();
+            if encrypt {
+                let x: [u8; 8] = std::array::from_fn(|i| block[i] ^ iv[i]);
+                iv = crypto::block_crypt(&key, x, false);
+                chunk.copy_from_slice(&iv);
+            } else {
+                let plain = crypto::block_crypt(&key, block, true);
+                for (i, c) in chunk.iter_mut().enumerate() {
+                    *c = plain[i] ^ iv[i];
+                }
+                iv = block;
+            }
+        }
+        if mem.write(out, &data) && mem.write(feedback, &iv) { Outcome::Return(0) } else { Outcome::BadAddress }
+    }
+
+    /// `XcDESKeyParity(key, length)`.
+    pub(crate) fn xc_des_key_parity(&mut self, mem: &mut dyn GuestMemory, key: u32, len: u32) -> Outcome {
+        let mut k = vec![0u8; len as usize];
+        if !mem.read(key, &mut k) {
+            return Outcome::BadAddress;
+        }
+        crypto::des_key_parity(&mut k);
+        if mem.write(key, &k) { Outcome::Return(0) } else { Outcome::BadAddress }
+    }
+
+    /// `XcModExp(A, B, C, D, words)`: A = B^C mod D.
+    pub(crate) fn xc_mod_exp(&mut self, mem: &mut dyn GuestMemory, a: &dyn Fn(usize) -> u32) -> Outcome {
+        let n = a(4) as usize;
+        let read = |mem: &dyn GuestMemory, p: u32| -> Option<Vec<u32>> { (0..n).map(|i| mem.read_u32(p + 4 * i as u32)).collect() };
+        let (Some(b), Some(c), Some(d)) = (read(mem, a(1)), read(mem, a(2)), read(mem, a(3))) else { return Outcome::BadAddress };
+        let mut result = crypto::mod_exp(&b, &c, &d);
+        result.resize(n, 0);
+        for (i, w) in result.iter().take(n).enumerate() {
+            if !mem.write_u32(a(0) + 4 * i as u32, *w) {
+                return Outcome::BadAddress;
+            }
+        }
+        Outcome::Return(1)
+    }
+
     /// `HalReadSMBusValue(address, command, write_word, &value)`: the bus the system microcontroller,
     /// the EEPROM and the video encoder sit on. Assumed answers: the SMC (address 0x20) reports the
     /// version string "P01" at commands 1-3 and a standard composite AV pack (6) at command 4;
@@ -165,6 +245,18 @@ impl Kernel {
     }
 
     /// `IoDeleteSymbolicLink(name)`.
+    /// `MmQueryStatistics(&stats)`: a console with 64 MB of RAM (16384 pages) and plenty free.
+    pub(crate) fn mm_query_statistics(&mut self, mem: &mut dyn GuestMemory, stats: u32) -> Outcome {
+        let Some(length) = mem.read_u32(stats) else { return Outcome::BadAddress };
+        let values = [length, 16384, 8192, 8 << 20, 16 << 20, 256, 512, 64, 1024];
+        for (i, v) in values.iter().enumerate() {
+            if (i as u32) * 4 < length.max(4) && !mem.write_u32(stats + 4 * i as u32, *v) {
+                return Outcome::BadAddress;
+            }
+        }
+        Outcome::Return(STATUS_SUCCESS)
+    }
+
     pub(crate) fn io_delete_symbolic_link(&mut self, mem: &mut dyn GuestMemory, name_ptr: u32) -> Outcome {
         let Some(name) = crate::files::read_ansi_string_pub(mem, name_ptr) else { return Outcome::Return(STATUS_INVALID_PARAMETER) };
         Outcome::Return(if self.namespace.remove_link(&name) { STATUS_SUCCESS } else { crate::kernel::STATUS_OBJECT_NAME_NOT_FOUND })

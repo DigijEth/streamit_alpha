@@ -77,6 +77,8 @@ struct Runtime {
     /// Kernel calls that failed (an error status, or an allocator giving back null): the
     /// likeliest reason a game later goes wrong.
     failures: Mutex<Vec<String>>,
+    /// Every symbolic link the program created, in order.
+    links: Mutex<Vec<String>>,
     /// What each guest thread was last seen doing: "in X" while a kernel call is running
     /// (so a thread stuck in a wait shows up), "after X" once it returned.
     thread_doing: Mutex<HashMap<u32, String>>,
@@ -278,8 +280,11 @@ fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
     let link = if name == "IoCreateSymbolicLink" { ansi_at(argv.first().copied().unwrap_or(0)).zip(ansi_at(argv.get(1).copied().unwrap_or(0))).map(|(a, b)| format!("  {a:?} -> {b:?}")) } else { None };
     let path = match name { "NtOpenFile" | "NtCreateFile" => object_name(argv.get(2).copied().unwrap_or(0)), "NtQueryFullAttributesFile" => object_name(argv.first().copied().unwrap_or(0)), _ => None };
     let path = path.map(|p| format!("  path={p:?}")).unwrap_or_default();
-    let path = format!("{path}{}{}{}", io.unwrap_or_default(), link.unwrap_or_default(), strs.unwrap_or_default());
+    let path = format!("{path}{}{}{}", io.unwrap_or_default(), link.clone().unwrap_or_default(), strs.unwrap_or_default());
     rt.note(format!("[t{id}] {name}({shown}) -> {out:?}{path}"));
+    if let (true, Some(l)) = (name == "IoCreateSymbolicLink", &link) {
+        rt.links.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{} => {:?}", l.trim(), out));
+    }
     let failed = match &out {
         Outcome::Return(v) if (name.starts_with("Ex") || name.starts_with("Mm")) && name.contains("Allocate") => *v == 0,
         Outcome::Return(v) if name.starts_with("Nt") || name.starts_with("Io") => *v >= 0xC000_0000,
@@ -664,6 +669,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         stop_changed: Condvar::new(),
         recent: Mutex::new(VecDeque::new()),
         failures: Mutex::new(Vec::new()),
+        links: Mutex::new(Vec::new()),
         thread_doing: Mutex::new(HashMap::new()),
         native_ids: Mutex::new(HashMap::new()),
         calls: AtomicU64::new(0),
@@ -916,6 +922,15 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         let _ = writeln!(out, "Threads:");
         for id in ids {
             let _ = writeln!(out, "  t{id}: {}", t[&id]);
+        }
+    }
+    {
+        let l = rt.links.lock().unwrap_or_else(|e| e.into_inner());
+        if !l.is_empty() {
+            let _ = writeln!(out, "Symbolic links created:");
+            for line in l.iter() {
+                let _ = writeln!(out, "  {line}");
+            }
         }
     }
     let _ = writeln!(out, "Last kernel calls:");

@@ -14,6 +14,21 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** **the retail Xbox Dashboard now runs through XBCL** (all of its
+  start-up and into its render loop, about 170,000 kernel calls in 12 seconds;
+  no picture yet). It needed a long list of kernel functions, all new here:
+  SHA-1, HMAC-SHA-1, RC4, DES/triple DES (CBC) and modular exponentiation (each
+  with standard test vectors), semaphores, mutexes, directory listing, device
+  objects, system memory, calendar-time conversion, SMBus/SMC/tray answers,
+  `KeSetTimerEx` and `KeWaitForMultipleObjects`, memory statistics, the network
+  PHY (no link) and the data the kernel exports (version, hardware info, image
+  name, disk names). Signature checks say "valid", since running the user's
+  own files is the goal. The runner can show a folder as a drive
+  (`--mount C=folder`) and follows the drive links a program makes for itself
+  (the dashboard re-points C:, Y:, X: and T:). The 3D engine gained indexed
+  drawing, and the vertex-program output flag was corrected (found by decoding
+  the dashboard's own programs). The picture itself is still black: the
+  viewport, the pixel combiners and the 2x anti-aliased surface are next.
 - **Server:** a QCOW2
   disk-image reader and a FATX file-system reader (both with tests) and the
   command `xbcl hdd <image.qcow2> [ls <drive> [path] | get <drive> <path> <out>]`,

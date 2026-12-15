@@ -68,6 +68,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "HalEnableSecureTrayEject",
     "HalGetInterruptVector",
     "HalInitiateShutdown",
+    "HalIsResetOrShutdownPending",
     "HalReadSMBusValue",
     "HalReadSMCTrayState",
     "HalReadWritePCISpace",
@@ -100,8 +101,10 @@ pub const IMPLEMENTED: &[&str] = &[
     "KeSetBasePriorityThread",
     "KeSetEvent",
     "KeSetTimer",
+    "KeSetTimerEx",
     "KeStallExecutionProcessor",
     "KeSynchronizeExecution",
+    "KeWaitForMultipleObjects",
     "KeWaitForSingleObject",
     "KfLowerIrql",
     "KfRaiseIrql",
@@ -118,7 +121,10 @@ pub const IMPLEMENTED: &[&str] = &[
     "MmLockUnlockPhysicalPage",
     "MmMapIoSpace",
     "MmPersistContiguousMemory",
+    "MmQueryAddressProtect",
     "MmQueryAllocationSize",
+    "MmQueryStatistics",
+    "MmSetAddressProtect",
     "MmUnmapIoSpace",
     "NtAllocateVirtualMemory",
     "NtClearEvent",
@@ -127,6 +133,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "NtCreateFile",
     "NtCreateMutant",
     "NtCreateSemaphore",
+    "NtDeleteFile",
     "NtFlushBuffersFile",
     "NtFreeVirtualMemory",
     "NtOpenFile",
@@ -152,6 +159,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "NtYieldExecution",
     "ObReferenceObjectByHandle",
     "ObfDereferenceObject",
+    "PhyGetLinkState",
+    "PhyInitialize",
     "PsCreateSystemThreadEx",
     "PsTerminateSystemThread",
     "RtlAnsiStringToUnicodeString",
@@ -168,12 +177,20 @@ pub const IMPLEMENTED: &[&str] = &[
     "RtlTimeToTimeFields",
     "RtlTryEnterCriticalSection",
     "RtlUnicodeStringToAnsiString",
+    "RtlUpcaseUnicodeChar",
+    "XcBlockCryptCBC",
+    "XcDESKeyParity",
     "XcHMAC",
+    "XcKeyTable",
+    "XcModExp",
     "XcRC4Crypt",
     "XcRC4Key",
     "XcSHAFinal",
     "XcSHAInit",
     "XcSHAUpdate",
+    "XcVerifyPKCS1Signature",
+    "XeLoadSection",
+    "XeUnloadSection",
 ];
 
 /// Whether the kernel layer implements the function with this ordinal.
@@ -458,6 +475,23 @@ impl Kernel {
             "NtReleaseMutant" => Outcome::Return(self.nt_release_mutant(mem, a(0), a(1))),
             "NtQueryDirectoryFile" => Outcome::Return(self.nt_query_directory_file(mem, a(0), a(4), a(5), a(6), a(8), a(9))),
             "IoCreateDevice" => self.io_create_device(mem, a(0), a(1), a(5)),
+            "MmQueryStatistics" => self.mm_query_statistics(mem, a(0)),
+            "MmSetAddressProtect" | "HalIsResetOrShutdownPending" | "NtDeleteFile" => Outcome::Return(0),
+            "MmQueryAddressProtect" => Outcome::Return(4), // PAGE_READWRITE
+            "RtlUpcaseUnicodeChar" => Outcome::Return(char::from_u32(a(0) & 0xFFFF).and_then(|c| c.to_uppercase().next()).map_or(a(0), |c| c as u32 & 0xFFFF)),
+            "KeSetTimerEx" => self.ke_set_timer_ex(mem, a(0), (u64::from(a(2)) << 32 | u64::from(a(1))) as i64, a(3), a(4)),
+            "KeWaitForMultipleObjects" => self.ke_wait_multiple(mem, a(0), a(1), a(2), a(6)),
+            // The network PHY: initialises fine, but no cable is plugged in (link state 0).
+            "PhyInitialize" | "PhyGetLinkState" => Outcome::Return(0),
+            "XcKeyTable" => self.xc_key_table(mem, a(0), a(1), a(2)),
+            "XcBlockCryptCBC" => self.xc_block_crypt_cbc(mem, &a),
+            "XcDESKeyParity" => self.xc_des_key_parity(mem, a(0), a(1)),
+            "XcModExp" => self.xc_mod_exp(mem, &a),
+            // Signatures are not enforced here: running the user's own files is the point, so a check
+            // that would fail on re-signed or modified content says "valid".
+            "XcVerifyPKCS1Signature" => Outcome::Return(1),
+            // Sections are all loaded up front, so "loading" one has nothing to do.
+            "XeLoadSection" | "XeUnloadSection" => Outcome::Return(0),
             "KeQueryBasePriorityThread" => Outcome::Return(0),
             "MmAllocateSystemMemory" => self.mm_allocate_system_memory(a(0)),
             "MmCreateKernelStack" => self.mm_create_kernel_stack(a(0)),
@@ -632,8 +666,8 @@ mod tests {
         let (mut kernel, mut mem) = setup();
         assert_eq!(kernel.call(&mut mem, 9999, &[]), Outcome::UnknownOrdinal(9999));
         assert_eq!(kernel.call(&mut mem, ord("ExEventObjectType"), &[]), Outcome::Unimplemented("ExEventObjectType"));
-        assert_eq!(kernel.call(&mut mem, ord("XeLoadSection"), &[]), Outcome::Unimplemented("XeLoadSection"));
-        assert!(!is_implemented(ord("XeLoadSection")));
+        assert_eq!(kernel.call(&mut mem, ord("NtFsControlFile"), &[]), Outcome::Unimplemented("NtFsControlFile"));
+        assert!(!is_implemented(ord("NtFsControlFile")));
     }
 
     #[test]

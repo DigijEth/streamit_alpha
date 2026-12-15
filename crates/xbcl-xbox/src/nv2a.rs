@@ -333,7 +333,9 @@ impl Nv2a {
         }
         // Subchannel 0 carries the 3D class in every command stream seen so far (the
         // others get the memory-copy and 2D-blit classes).
-        if subchannel == 0 && method == crate::kelvin::DRAW_ARRAYS {
+        // The memory windows vertex data is read through are looked up once per primitive run (a
+        // lookup scans the object table, too slow to repeat for every indexed vertex).
+        if subchannel == 0 && ((method == crate::kelvin::SET_BEGIN_END && data != 0) || method == crate::kelvin::DRAW_ARRAYS) {
             self.kelvin.dma_a_base = self.dma_base(mem, self.kelvin.dma_a_handle());
             self.kelvin.dma_b_base = self.dma_base(mem, self.kelvin.dma_b_handle());
         }

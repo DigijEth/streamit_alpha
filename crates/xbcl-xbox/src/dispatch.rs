@@ -30,7 +30,7 @@
 //! The header layout is from the public nxdk headers; how a real kernel
 //! fills in the *unused* fields is assumed.
 
-use crate::kernel::{Kernel, Outcome, STATUS_SUCCESS};
+use crate::kernel::{Kernel, Outcome, STATUS_INVALID_PARAMETER, STATUS_SUCCESS};
 use crate::memory::GuestMemory;
 use crate::threads::ThreadEvent;
 
@@ -97,6 +97,11 @@ impl Kernel {
     /// `KeSetTimer(timer, due_lo, due_hi, dpc)`: negative due time is
     /// relative, positive absolute. Returns whether it was already armed.
     pub(crate) fn ke_set_timer(&mut self, mem: &mut dyn GuestMemory, timer: u32, due: i64, dpc: u32) -> Outcome {
+        self.ke_set_timer_ex(mem, timer, due, 0, dpc)
+    }
+
+    /// `KeSetTimerEx`: like `KeSetTimer`, repeating every `period_ms` milliseconds if non-zero.
+    pub(crate) fn ke_set_timer_ex(&mut self, mem: &mut dyn GuestMemory, timer: u32, due: i64, period_ms: u32, dpc: u32) -> Outcome {
         if mem.read_u32(timer).is_none() {
             return Outcome::BadAddress;
         }
@@ -108,7 +113,7 @@ impl Kernel {
             let wall = self.system_time() as i64;
             now.saturating_add((due - wall).max(0) as u64)
         };
-        let was_armed = self.timers.insert(timer, ArmedTimer { due: at, period: 0, dpc }).is_some();
+        let was_armed = self.timers.insert(timer, ArmedTimer { due: at, period: u64::from(period_ms) * 10_000, dpc }).is_some();
         mem.write_u32(timer.wrapping_add(4), 0); // setting a timer un-signals it
         Outcome::Return(u32::from(was_armed))
     }
@@ -128,6 +133,10 @@ impl Kernel {
         let due: Vec<u32> = self.timers.iter().filter(|(_, t)| t.due <= now).map(|(&a, _)| a).collect();
         for addr in due {
             let Some(t) = self.timers.remove(&addr) else { continue };
+            if t.period > 0 {
+                // A repeating timer is armed again for its next period.
+                self.timers.insert(addr, ArmedTimer { due: t.due + t.period, ..t });
+            }
             mem.write_u32(addr.wrapping_add(4), 1);
             if t.dpc != 0 {
                 if let Some(routine) = mem.read_u32(t.dpc.wrapping_add(12)) {
@@ -157,6 +166,13 @@ impl Kernel {
         }
     }
 
+    /// Like [`Kernel::dispatcher_try_acquire`] but only looks: nothing is consumed.
+    pub(crate) fn dispatcher_peek(&self, mem: &dyn GuestMemory, addr: u32) -> Option<bool> {
+        let kind = (mem.read_u32(addr)? & 0xFF) as u8;
+        let state = mem.read_u32(addr.wrapping_add(4))? as i32;
+        matches!(kind, TYPE_NOTIFICATION_EVENT | TYPE_SYNC_EVENT | TYPE_NOTIFICATION_TIMER | TYPE_SYNC_TIMER).then_some(state > 0)
+    }
+
     /// Whether the object at `addr` is a timer (waiters then re-check on a
     /// short slice, since nothing else wakes them when it expires).
     pub(crate) fn is_timer_at(&self, addr: u32) -> bool {
@@ -170,6 +186,26 @@ impl Kernel {
             Err(s) => return Outcome::Return(s),
         };
         self.begin_wait(mem, crate::waits::WaitTarget::Dispatcher(object), timeout)
+    }
+
+    /// `KeWaitForMultipleObjects(count, objects[], type, reason, mode, alertable, &timeout, blocks)`:
+    /// type 0 = all, 1 = any.
+    pub(crate) fn ke_wait_multiple(&mut self, mem: &mut dyn GuestMemory, count: u32, objects: u32, wait_all: u32, timeout_ptr: u32) -> Outcome {
+        if count == 0 || count > 64 {
+            return Outcome::Return(STATUS_INVALID_PARAMETER);
+        }
+        let mut addrs = Vec::new();
+        for i in 0..count {
+            match mem.read_u32(objects.wrapping_add(4 * i)) {
+                Some(a) => addrs.push(a),
+                None => return Outcome::Return(STATUS_INVALID_PARAMETER),
+            }
+        }
+        let timeout = match self.read_timeout(mem, timeout_ptr) {
+            Ok(t) => t,
+            Err(s) => return Outcome::Return(s),
+        };
+        self.begin_wait(mem, crate::waits::WaitTarget::DispatcherSet { addrs, wait_all: wait_all == 0 }, timeout)
     }
 
     // ---- IRQL and small CPU helpers --------------------------------------
