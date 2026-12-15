@@ -10368,6 +10368,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xbcl-cli"
+version = "0.6.0"
+dependencies = [
+ "tempfile",
+ "xbcl-common",
+]
+
+[[package]]
 name = "xbcl-common"
 version = "0.6.0"
 dependencies = [

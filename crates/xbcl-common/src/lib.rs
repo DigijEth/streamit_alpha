@@ -8,6 +8,8 @@
 //! - [`handles`]: the NT-style kernel handle table.
 //! - [`pe`]: reading Windows PE executables: headers, imports, and laying the
 //!   image out in memory with relocations applied. Never runs anything.
+//! - [`xbe`]: reading original Xbox executables: header, sections and the
+//!   kernel imports (by ordinal). Never runs anything.
 //! - [`vfs`]: console drive letters mapped to host folders, with writes sent
 //!   to an overlay so the game folder is never modified.
 //! - [`Core`]: the interface every console core provides.
@@ -16,6 +18,7 @@ pub mod detect;
 pub mod handles;
 pub mod pe;
 pub mod vfs;
+pub mod xbe;
 
 use std::path::Path;
 

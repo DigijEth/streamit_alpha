@@ -31,6 +31,14 @@ This repository builds two apps, and each entry says which one it affects:
   address. It never runs anything. Tested on a hand-built file, with every
   truncation and single-byte corruption of it (errors, never panics), and on
   real Windows system DLLs (kernel32, user32, ntdll, d3d12). 23 tests.
+- **Server:** `xbcl-common` reads original Xbox executables (`.xbe`): header,
+  certificate (title id and name), sections and the kernel imports by ordinal,
+  and lays the image out as it sits in Xbox memory. Checked against hand-built
+  files only; not yet against a real XBE. 28 tests.
+- **Server:** new `xbcl` command-line tool (`crates/xbcl-cli`). `xbcl inspect
+  <file or folder>` reports a game's console, sections and imports (an Xbox
+  game's kernel ordinals, or a GDK game's DLLs with the console-only ones
+  flagged) and how many XBCL implements (none yet). Reads only; runs nothing.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

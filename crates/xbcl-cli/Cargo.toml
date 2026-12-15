@@ -1,0 +1,15 @@
+[package]
+name = "xbcl-cli"
+version.workspace = true
+edition.workspace = true
+description = "XBCL command-line tool: inspect a game file and report what it needs"
+
+[[bin]]
+name = "xbcl"
+path = "src/main.rs"
+
+[dependencies]
+xbcl-common = { path = "../xbcl-common" }
+
+[dev-dependencies]
+tempfile = "3"

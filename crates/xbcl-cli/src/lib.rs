@@ -1,0 +1,225 @@
+//! The `xbcl` tool's commands, as functions that return text so they can be
+//! tested.
+//!
+//! `inspect` reports what a game file is, what it imports from the console,
+//! and how much of that XBCL covers. It reads files and runs nothing.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use xbcl_common::detect::{detect_path, Console};
+use xbcl_common::pe::{Import, PeImage};
+use xbcl_common::xbe::{Build, Xbe};
+
+/// DLLs only a console has: a PC doesn't, so XBCL has to provide them.
+const CONSOLE_LIBRARIES: &[&str] = &["kernelx.dll", "xgameruntime.dll", "d3d12_xs.dll"];
+
+/// How many Xbox kernel functions XBCL implements. None yet: the kernel layer
+/// is not built. Counted from this so the report becomes true as it grows.
+fn xbox_kernel_implemented(_ordinal: u32) -> bool {
+    false
+}
+
+/// The file to inspect for `path`: the file itself, or the main executable
+/// of a game folder.
+pub fn resolve_target(path: &Path) -> Result<PathBuf, String> {
+    if path.is_file() {
+        return Ok(path.to_path_buf());
+    }
+    if !path.is_dir() {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    let entries: Vec<_> = std::fs::read_dir(path).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let by_name = |name: &str| {
+        entries.iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))).cloned()
+    };
+    if let Some(found) = by_name("default.xbe").or_else(|| by_name("default.xex")) {
+        return Ok(found);
+    }
+    if by_name("MicrosoftGame.Config").is_some() {
+        let mut exes: Vec<_> = entries
+            .iter()
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+            .cloned()
+            .collect();
+        exes.sort();
+        if let Some(exe) = exes.into_iter().next() {
+            return Ok(exe);
+        }
+        return Err("this looks like a GDK game folder, but it has no .exe at its top level; point at the game's .exe".into());
+    }
+    Err(format!("{} is not a recognised game folder", path.display()))
+}
+
+/// The `inspect` report for `path`.
+pub fn inspect(path: &Path) -> Result<String, String> {
+    let target = resolve_target(path)?;
+    let data = std::fs::read(&target).map_err(|e| format!("couldn't read {}: {e}", target.display()))?;
+    let mut out = String::new();
+    let _ = writeln!(out, "File: {}", target.display());
+    let console = detect_path(&target).map(|d| d.console);
+    match console {
+        Some(Console::Xbox) => inspect_xbe(&data, &mut out)?,
+        Some(Console::Xbox360) => {
+            let _ = writeln!(out, "Console: {}", Console::Xbox360.name());
+            let _ = writeln!(out, "Xbox 360 executables are recognised, but the 360 core and its PowerPC translator are not built yet.");
+        }
+        Some(Console::Gdk) => inspect_pe(&data, &mut out)?,
+        None => return Err(format!("{} is not a recognised Xbox game file", target.display())),
+    }
+    Ok(out)
+}
+
+fn inspect_xbe(data: &[u8], out: &mut String) -> Result<(), String> {
+    let xbe = Xbe::parse(data).map_err(|e| format!("not a readable XBE: {e}"))?;
+    let _ = writeln!(out, "Console: {}", Console::Xbox.name());
+    let _ = writeln!(out, "Title: {:?} (id {:08X}), {} build", xbe.title_name, xbe.title_id, match xbe.build {
+        Build::Retail => "retail",
+        Build::Debug => "debug",
+    });
+    let _ = writeln!(out, "Base {:#x}, image {:#x} bytes, entry {:#x}", xbe.base_addr, xbe.size_of_image, xbe.entry_point);
+    let _ = writeln!(out, "Sections:");
+    for s in &xbe.sections {
+        let _ = writeln!(out, "  {:<10} at {:#010x}, {:#x} bytes ({:#x} in the file)", s.name, s.virtual_addr, s.virtual_size, s.raw_size);
+    }
+    let imports = xbe.kernel_imports(data).map_err(|e| format!("couldn't read the kernel imports: {e}"))?;
+    let have = imports.iter().filter(|&&o| xbox_kernel_implemented(o)).count();
+    let _ = writeln!(out, "Kernel imports: {} (XBCL implements {have} of them)", imports.len());
+    let list: Vec<String> = imports.iter().map(|o| o.to_string()).collect();
+    let _ = writeln!(out, "  ordinals: {}", list.join(", "));
+    Ok(())
+}
+
+fn inspect_pe(data: &[u8], out: &mut String) -> Result<(), String> {
+    let pe = PeImage::parse(data).map_err(|e| format!("not a readable PE file: {e}"))?;
+    let _ = writeln!(out, "Console: {}", Console::Gdk.name());
+    let _ = writeln!(
+        out,
+        "{} image, machine {:#06x}, base {:#x}, entry rva {:#x}",
+        if pe.is_64 { "PE32+" } else { "PE32" },
+        pe.machine,
+        pe.image_base,
+        pe.entry_rva
+    );
+    let _ = writeln!(out, "Sections:");
+    for s in &pe.sections {
+        let _ = writeln!(out, "  {:<8} rva {:#010x}, {:#x} bytes", s.name, s.virtual_address, s.virtual_size);
+    }
+    let modules = pe.imports(data).map_err(|e| format!("couldn't read the imports: {e}"))?;
+    let _ = writeln!(out, "Imports ({} modules):", modules.len());
+    let mut console_imports = 0;
+    for m in &modules {
+        let console = CONSOLE_LIBRARIES.iter().any(|c| m.dll.eq_ignore_ascii_case(c));
+        let by_name = m.imports.iter().filter(|i| matches!(i, Import::Name { .. })).count();
+        if console {
+            console_imports += m.imports.len();
+        }
+        let _ = writeln!(
+            out,
+            "  {:<28} {:>5} imports ({by_name} by name){}",
+            m.dll,
+            m.imports.len(),
+            if console { "   <- console library: XBCL must provide it" } else { "" }
+        );
+    }
+    let _ = writeln!(out, "Console-only imports XBCL must implement: {console_imports} (implemented: 0)");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: u32 = 0x1_0000;
+    fn put32(v: &mut [u8], at: usize, x: u32) {
+        v[at..at + 4].copy_from_slice(&x.to_le_bytes());
+    }
+
+    /// A small retail XBE built by hand (see `xbcl_common::xbe`'s tests).
+    fn xbe_file() -> Vec<u8> {
+        let mut f = vec![0u8; 0x2100];
+        f[..4].copy_from_slice(b"XBEH");
+        put32(&mut f, 0x104, BASE);
+        put32(&mut f, 0x108, 0x1000);
+        put32(&mut f, 0x10C, 0x4000);
+        put32(&mut f, 0x118, BASE + 0x200);
+        put32(&mut f, 0x11C, 2);
+        put32(&mut f, 0x120, BASE + 0x300);
+        put32(&mut f, 0x128, (BASE + 0x1000) ^ 0xA8FC_57AB);
+        put32(&mut f, 0x158, (BASE + 0x2040) ^ 0x5B6D_40B6);
+        put32(&mut f, 0x200 + 8, 0xABCD_0001);
+        for (i, c) in "Homebrew Demo".encode_utf16().enumerate() {
+            f[0x200 + 12 + i * 2..0x200 + 14 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        put32(&mut f, 0x300, 7);
+        put32(&mut f, 0x304, BASE + 0x1000);
+        put32(&mut f, 0x308, 0x1000);
+        put32(&mut f, 0x30C, 0x1000);
+        put32(&mut f, 0x310, 0x1000);
+        put32(&mut f, 0x314, BASE + 0x3C0);
+        f[0x3C0..0x3C6].copy_from_slice(b".text\0");
+        // .data holds the kernel thunk table.
+        put32(&mut f, 0x338, 7);
+        put32(&mut f, 0x33C, BASE + 0x2000);
+        put32(&mut f, 0x340, 0x2000);
+        put32(&mut f, 0x344, 0x2000);
+        put32(&mut f, 0x348, 0x100);
+        put32(&mut f, 0x34C, BASE + 0x3C8);
+        f[0x3C8..0x3CE].copy_from_slice(b".data\0");
+        put32(&mut f, 0x2040, 0x8000_0001);
+        put32(&mut f, 0x2044, 0x8000_0042);
+        f
+    }
+
+    #[test]
+    fn an_xbe_report_names_the_title_sections_and_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("default.xbe"), xbe_file()).unwrap();
+        let report = inspect(dir.path()).unwrap();
+        assert!(report.contains("Console: Xbox"), "{report}");
+        assert!(report.contains("\"Homebrew Demo\" (id ABCD0001), retail build"), "{report}");
+        assert!(report.contains(".text"), "{report}");
+        assert!(report.contains("Kernel imports: 2 (XBCL implements 0 of them)"), "{report}");
+        assert!(report.contains("ordinals: 1, 66"), "{report}");
+    }
+
+    #[test]
+    fn a_360_file_is_recognised_but_not_yet_runnable() {
+        let dir = tempfile::tempdir().unwrap();
+        let xex = dir.path().join("default.xex");
+        std::fs::write(&xex, b"XEX2....").unwrap();
+        let report = inspect(&xex).unwrap();
+        assert!(report.contains("Xbox 360"), "{report}");
+        assert!(report.contains("not built yet"), "{report}");
+    }
+
+    #[test]
+    fn unrecognised_and_missing_paths_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(inspect(&dir.path().join("nothing")).unwrap_err().contains("does not exist"));
+        let junk = dir.path().join("junk.bin");
+        std::fs::write(&junk, b"hello").unwrap();
+        assert!(inspect(&junk).unwrap_err().contains("not a recognised"));
+        assert!(inspect(dir.path()).unwrap_err().contains("not a recognised game folder"));
+    }
+
+    #[test]
+    fn a_gdk_folder_inspects_its_exe_and_flags_console_libraries() {
+        // A real Windows DLL stands in for a game's executable: it is a PE
+        // file with imports. Only run where Windows is present.
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let Ok(bytes) = std::fs::read(Path::new(&root).join("System32").join("kernel32.dll")) else { return };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("MicrosoftGame.Config"), b"<Game/>").unwrap();
+        std::fs::write(dir.path().join("Game.exe"), bytes).unwrap();
+        let report = inspect(dir.path()).unwrap();
+        assert!(report.contains("Xbox One / Series (GDK)"), "{report}");
+        assert!(report.contains("PE32+"), "{report}");
+        assert!(report.contains("Imports ("), "{report}");
+        assert!(report.contains("Console-only imports XBCL must implement: 0"), "a PC DLL needs no console libraries: {report}");
+
+        let empty = tempfile::tempdir().unwrap();
+        std::fs::write(empty.path().join("MicrosoftGame.Config"), b"<Game/>").unwrap();
+        assert!(inspect(empty.path()).unwrap_err().contains("no .exe"));
+    }
+}
