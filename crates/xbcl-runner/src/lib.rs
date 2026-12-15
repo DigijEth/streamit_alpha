@@ -20,6 +20,7 @@
 //! [`stubs`] is plain byte-generation and builds everywhere; the part that
 //! actually runs code exists only for 32-bit Windows.
 
+pub mod mmio;
 pub mod stubs;
 
 #[cfg(all(windows, target_arch = "x86"))]

@@ -75,6 +75,20 @@ impl Kernel {
         Outcome::Return(self.contiguous.alloc(size, align).unwrap_or(0))
     }
 
+    /// `MmClaimGpuInstanceMemory(&padding_bytes)`: the graphics library asks for
+    /// the GPU's "instance memory", a small area (it keeps object descriptors
+    /// there) that on a real console sits at the very top of RAM. We hand out
+    /// the requested amount of contiguous memory instead, with no padding.
+    pub(crate) fn mm_claim_gpu_instance_memory(&mut self, mem: &mut dyn GuestMemory, bytes: u32, padding_out: u32) -> Outcome {
+        if padding_out != 0 && !mem.write_u32(padding_out, 0) {
+            return Outcome::BadAddress;
+        }
+        if self.gpu_instance_memory == 0 {
+            self.gpu_instance_memory = self.contiguous.alloc(if bytes == 0 { 0x2_0000 } else { bytes }, 4096).unwrap_or(0);
+        }
+        Outcome::Return(self.gpu_instance_memory)
+    }
+
     /// The Xbox stops dead on a bug check; so do we.
     pub(crate) fn ke_bug_check(&mut self) -> Outcome {
         Outcome::Halt(HaltReason::FatalError)

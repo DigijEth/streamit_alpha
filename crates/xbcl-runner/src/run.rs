@@ -26,6 +26,7 @@ use xbcl_xbox::threads::{ThreadEvent, ThreadSpec};
 use xbcl_xbox::{Kernel, Outcome};
 
 use crate::host::{self, HostMemory};
+use crate::mmio::{emulate, emulate_port, Device, Regs};
 use crate::stubs;
 
 const MB: usize = 1024 * 1024;
@@ -78,9 +79,19 @@ struct Runtime {
     next_dpc_id: AtomicU32,
     /// The game's TLS template: (first byte, one past the last, zero-fill bytes after).
     tls_template: Option<(u32, u32, u32)>,
+    /// The graphics chip's register file.
+    gpu: Mutex<xbcl_xbox::nv2a::Nv2a>,
+    ports: Mutex<xbcl_xbox::ports::Ports>,
+    /// The address of the instruction that most recently touched the GPU (to find polling loops).
+    last_gpu_eip: AtomicU32,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+/// Set once the run is over and the report is being written: guest threads that
+/// fault into the crash handler from then on just stop, so a game spinning on a
+/// GPU register can't hog the locks the report needs.
+static REPORTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 thread_local! {
     /// Which guest thread this host thread is (1 = the game's main thread).
@@ -312,7 +323,13 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         Ok((at, at + size as u32))
     };
     let pool = region(8 * MB, "the kernel pool")?;
-    let contiguous = region(32 * MB, "contiguous memory")?;
+    // Contiguous memory is the console's physical RAM as the game sees it: 64 MB
+    // mapped at 0x80000000 (physical address = virtual address - 0x80000000).
+    // Games hand these addresses to the GPU, so they have to be real. The first
+    // 64 KB is left alone (the real kernel keeps its own tables there).
+    const RAM_BASE: u32 = 0x8000_0000;
+    host::alloc(RAM_BASE, 64 * MB).ok_or("couldn't map the console's 64 MB of RAM at 0x80000000 (is this build large-address-aware?)")?;
+    let contiguous = (RAM_BASE + 0x1_0000, RAM_BASE + 64 * MB as u32);
     let virtual_range = region(64 * MB, "virtual memory")?;
 
     // 3. The game's files: D: is its folder (read-only), E: a scratch drive.
@@ -389,6 +406,9 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         calls: AtomicU64::new(0),
         next_dpc_id: AtomicU32::new(0x1000),
         tls_template,
+        gpu: Mutex::new(xbcl_xbox::nv2a::Nv2a::new()),
+        ports: Mutex::new(xbcl_xbox::ports::Ports::new()),
+        last_gpu_eip: AtomicU32::new(0),
     };
     RUNTIME.set(runtime).map_err(|_| "the runner can only run one game per process")?;
     spawn_guest_thread(ThreadSpec { id: 1, start_routine: xbe.entry_point, context: 0, system_routine: 0, tls_size: 0, suspended: false }, true);
@@ -400,6 +420,9 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
     let stop = guard.clone();
     drop(guard);
 
+    REPORTING.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(50)); // let any handler already running finish
+    if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("wait over; building report"); }
     let mut out = String::new();
     let _ = writeln!(out, "Game: {:?} (title id {:08X}), entry {:#x}", xbe.title_name, xbe.title_id, xbe.entry_point);
     match &stop {
@@ -420,6 +443,34 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         }
     }
     let _ = writeln!(out, "Kernel calls made: {}", rt.calls.load(Ordering::Relaxed));
+    if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("locking gpu"); }
+    {
+        // try, don't wait: if a guest thread is stuck holding it, say so instead of hanging
+        let gpu = (0..200).find_map(|_| match rt.gpu.try_lock() { Ok(g) => Some(g), Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()), Err(_) => { std::thread::sleep(Duration::from_millis(5)); None } });
+        let Some(gpu) = gpu else {
+            let _ = writeln!(out, "GPU state: locked by a game thread that never let go");
+            return Ok(out);
+        };
+        if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("got gpu"); }
+        if gpu.accesses > 0 {
+            let _ = writeln!(out, "GPU register accesses: {} (first {} shown)", gpu.accesses, gpu.trace.len().min(60));
+            let _ = writeln!(out, "  last GPU access came from eip={:#x}", rt.last_gpu_eip.load(Ordering::Relaxed));
+            let _ = writeln!(out, "  busiest registers: {}", gpu.busiest(6).iter().map(|(o, c)| format!("{o:#08x} x{c}")).collect::<Vec<_>>().join(", "));
+            for a in gpu.trace.iter().take(60) {
+                let _ = writeln!(out, "  {} {:#08x} ({} byte{}) {:#x}", if a.write { "write" } else { "read " }, a.offset, a.size, if a.size == 1 { "" } else { "s" }, a.value);
+            }
+        }
+    }
+    {
+        let ports = rt.ports.lock().unwrap_or_else(|e| e.into_inner());
+        if ports.accesses > 0 {
+            let _ = writeln!(out, "I/O port accesses: {}", ports.accesses);
+            for a in ports.trace.iter().take(30) {
+                let _ = writeln!(out, "  {} port {:#06x} ({} byte{}) {:#x}", if a.write { "out" } else { "in " }, a.port, a.size, if a.size == 1 { "" } else { "s" }, a.value);
+            }
+        }
+    }
+    if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("reading kernel state"); }
     let (debug, display) = rt.shared.with(|k, _| (k.debug_output.clone(), k.display));
     if let Some(d) = display {
         let _ = writeln!(out, "Display mode set: {d:?}");
@@ -479,9 +530,58 @@ unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
         return CONTINUE_SEARCH;
     }
     to_windows(); // give Windows its thread block back before anything else
+    if REPORTING.load(Ordering::Relaxed) {
+        park_forever();
+    }
     let reg = |i: usize| ctx.add(CTX_EDI + i).read();
     let (edi, esi, ebx, edx, ecx, eax, ebp, eip) = (reg(0), reg(1), reg(2), reg(3), reg(4), reg(5), reg(6), reg(7));
     let esp = reg(10);
+    // A touch of the GPU's registers isn't a crash: carry the instruction out
+    // against the register model and let the game carry on.
+    let mut gpu_note = String::new();
+    if rec.code == 0xC000_0096 {
+        let mut regs = Regs { gp: [reg(5), reg(4), reg(3), reg(2), reg(10), reg(6), reg(1), reg(0)], eip, eflags: reg(9) };
+        let mut code = [0u8; 15];
+        let mem = HostMemory;
+        if xbcl_xbox::GuestMemory::read(&mem, eip, &mut code) {
+            let done = {
+                let mut ports = rt().ports.lock().unwrap_or_else(|e| e.into_inner());
+                emulate_port(&code, &mut regs, &mut *ports).is_ok()
+            };
+            if done {
+                let out = ctx as *mut u32;
+                for (slot, v) in [(5, regs.gp[0]), (4, regs.gp[1]), (3, regs.gp[2]), (2, regs.gp[3]), (0, regs.gp[7]), (1, regs.gp[6]), (7, regs.eip)] {
+                    out.add(CTX_EDI + slot).write(v);
+                }
+                to_xbox();
+                return -1;
+            }
+        }
+    }
+    if rec.code == 0xC000_0005 && matches!(rec.parameters[0], 0 | 1) && xbcl_xbox::nv2a::is_gpu_address(rec.parameters[1] as u32) {
+        let mut regs = Regs { gp: [reg(5), reg(4), reg(3), reg(2), reg(10), reg(6), reg(1), reg(0)], eip, eflags: reg(9) };
+        let mut code = [0u8; 15];
+        let mem = HostMemory;
+        let have = xbcl_xbox::GuestMemory::read(&mem, eip, &mut code);
+        let result = if have {
+            let mut gpu = rt().gpu.lock().unwrap_or_else(|e| e.into_inner());
+            emulate(&code, &mut regs, rec.parameters[1] as u32, &mut *gpu)
+        } else {
+            Err("couldn't read the instruction".to_string())
+        };
+        match result {
+            Ok(()) => {
+                rt().last_gpu_eip.store(eip, Ordering::Relaxed);
+                let out = ctx as *mut u32;
+                for (slot, v) in [(5, regs.gp[0]), (4, regs.gp[1]), (3, regs.gp[2]), (2, regs.gp[3]), (10, regs.gp[4]), (6, regs.gp[5]), (1, regs.gp[6]), (0, regs.gp[7]), (7, regs.eip), (9, regs.eflags)] {
+                    out.add(CTX_EDI + slot).write(v);
+                }
+                to_xbox();
+                return -1; // EXCEPTION_CONTINUE_EXECUTION
+            }
+            Err(why) => gpu_note = format!("\n  (a GPU register access at {:#x} that XBCL can't carry out yet: {why})", rec.parameters[1]),
+        }
+    }
     let what = match rec.code {
         0xC000_0005 => {
             let kind = match rec.parameters[0] {
@@ -505,7 +605,7 @@ unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
     let stack: Vec<String> = (0..12).map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4)).map_or("?".into(), |v| format!("{v:#x}"))).collect();
     let bytes = if have { code.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ") } else { "?".into() };
     rt().stop(Stop::Crashed(format!(
-        "game code crashed: {what}\n  at eip={eip:#010x}  bytes: {bytes}\n  eax={eax:#x} ebx={ebx:#x} ecx={ecx:#x} edx={edx:#x} esi={esi:#x} edi={edi:#x} ebp={ebp:#x} esp={esp:#x}\n  stack: {}"
+        "game code crashed: {what}{gpu_note}\n  at eip={eip:#010x}  bytes: {bytes}\n  eax={eax:#x} ebx={ebx:#x} ecx={ecx:#x} edx={edx:#x} esi={esi:#x} edi={edi:#x} ebp={ebp:#x} esp={esp:#x}\n  stack: {}"
     , stack.join(" "))));
     park_forever()
 }
@@ -624,4 +724,23 @@ fn create_thread_block(requested_tls: u32) -> Result<View, String> {
     mem.write_u32(tls_table - 20, tls);
     mem.write_u32(block + 0x28, thread_object);
     Ok([tls_table, 0, block + 0x28, 0, thread_object])
+}
+
+/// Lets the GPU model answer the instruction emulator's reads and writes.
+impl Device for xbcl_xbox::nv2a::Nv2a {
+    fn read(&mut self, addr: u32, size: u8) -> u32 {
+        xbcl_xbox::nv2a::Nv2a::read(self, addr, size)
+    }
+    fn write(&mut self, addr: u32, size: u8, value: u32) {
+        xbcl_xbox::nv2a::Nv2a::write(self, addr, size, value)
+    }
+}
+
+impl Device for xbcl_xbox::ports::Ports {
+    fn read(&mut self, port: u32, size: u8) -> u32 {
+        xbcl_xbox::ports::Ports::read(self, port as u16, size)
+    }
+    fn write(&mut self, port: u32, size: u8, value: u32) {
+        xbcl_xbox::ports::Ports::write(self, port as u16, size, value)
+    }
 }

@@ -11,3 +11,6 @@ path = "src/main.rs"
 [dependencies]
 xbcl-common = { path = "../xbcl-common" }
 xbcl-xbox = { path = "../xbcl-xbox" }
+# Reads the x86 instruction that touched a hardware register, so it can be
+# carried out by hand. Decoding only; a general-purpose Rust library.
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "instr_info"] }

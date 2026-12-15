@@ -91,6 +91,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "KfRaiseIrql",
     "MmAllocateContiguousMemory",
     "MmAllocateContiguousMemoryEx",
+    "MmClaimGpuInstanceMemory",
     "MmFreeContiguousMemory",
     "MmGetPhysicalAddress",
     "MmLockUnlockBufferPages",
@@ -230,6 +231,8 @@ pub struct Kernel {
     pub(crate) irql: u32,
     /// The display mode the game set, once it has.
     pub display: Option<crate::hardware::DisplayMode>,
+    /// Where the GPU's instance memory was put, once claimed.
+    pub gpu_instance_memory: u32,
     pub(crate) timers: std::collections::HashMap<u32, crate::dispatch::ArmedTimer>,
     pub(crate) threads: std::collections::HashMap<u32, crate::threads::ThreadState>,
     pub(crate) thread_events: Vec<crate::threads::ThreadEvent>,
@@ -250,6 +253,7 @@ impl Kernel {
             next_thread_id: 2, // 1 is the main thread
             irql: 0,
             display: None,
+            gpu_instance_memory: 0,
             timers: std::collections::HashMap::new(),
             threads: std::collections::HashMap::new(),
             thread_events: Vec::new(),
@@ -382,7 +386,8 @@ impl Kernel {
             "KeBugCheck" => self.ke_bug_check(),
             "ExQueryNonVolatileSetting" => self.ex_query_nonvolatile_setting(),
             "MmAllocateContiguousMemoryEx" => self.mm_allocate_contiguous_ex(a(0), a(3)),
-            "MmGetPhysicalAddress" => Outcome::Return(a(0)), // assumed: physical == guest address
+            "MmClaimGpuInstanceMemory" => self.mm_claim_gpu_instance_memory(mem, a(0), a(1)),
+            "MmGetPhysicalAddress" => Outcome::Return(if a(0) >= 0x8000_0000 { a(0) & 0x03FF_FFFF } else { a(0) }), // the 64 MB RAM window sits at 0x80000000; elsewhere assumed identity
             "MmLockUnlockBufferPages" | "MmLockUnlockPhysicalPage" | "MmPersistContiguousMemory" => Outcome::Return(0),
             "MmQueryAllocationSize" => Outcome::Return(self.contiguous.size_of(a(0)).unwrap_or(0)),
             "ObReferenceObjectByHandle" => self.ob_reference_by_handle(mem, a(0), a(2)),

@@ -203,7 +203,9 @@ impl Kernel {
     pub(crate) fn ke_stall(&mut self, micros: u32) -> Outcome {
         let d = std::time::Duration::from_micros(u64::from(micros.min(1_000_000)));
         if d >= std::time::Duration::from_millis(2) {
-            std::thread::sleep(d);
+            // Long stalls sleep *outside* the kernel lock (as a wait), so other
+            // threads keep running while this one is held up.
+            return Outcome::Wait(crate::waits::WaitSpec { target: crate::waits::WaitTarget::Sleep, timeout: crate::waits::Timeout::After(d) });
         } else {
             let end = std::time::Instant::now() + d;
             while std::time::Instant::now() < end {

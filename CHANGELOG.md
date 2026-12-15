@@ -141,6 +141,20 @@ This repository builds two apps, and each entry says which one it affects:
   The rest of the fixed hard-drive layout exists as devices and drives (C:,
   X:, Y:, Z:). The run now ends in Direct3D's start-up poking the GPU's
   registers at 0xFD000000, which is what the graphics work picks up next.
+- **Server:** the runner now talks to the graphics chip and the I/O ports.
+  The NV2A register window (0xFD000000) is a small model (`nv2a`): chip id,
+  PCI header, memory size, a running timer, a cache-flush bit that completes
+  at once, and a command processor that takes in a buffer the moment the game
+  says it is full, recording every access. When game code touches those
+  addresses (or runs `in`/`out`, `wbinvd`) Windows raises a fault; the runner
+  decodes the instruction (with the `iced-x86` decoder), does what the hardware
+  would have done and carries on (`mmio`, `ports`). The console's 64 MB of RAM
+  is mapped at 0x80000000 as on the real machine, and contiguous memory is
+  carved from it. New kernel functions: `MmClaimGpuInstanceMemory`.
+  Direct3D's start-up from the homebrew now runs through its first few
+  hundred thousand register accesses; the run ends in a stack overflow after
+  the first buffer is submitted, which is the next thing to find out. Reports
+  now show the busiest registers and the instruction that touched them last.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS
