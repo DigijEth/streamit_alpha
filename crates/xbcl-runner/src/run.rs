@@ -103,6 +103,9 @@ struct Runtime {
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
+/// Where deferred procedure calls are sent to be run by their worker thread.
+static DPC_QUEUE: OnceLock<Mutex<std::sync::mpsc::Sender<(u32, u32, u32)>>> = OnceLock::new();
+
 /// Set once the run is over and the report is being written: guest threads that
 /// fault into the crash handler from then on just stop, so a game spinning on a
 /// GPU register can't hog the locks the report needs.
@@ -146,21 +149,32 @@ impl Runtime {
                 // yet; the suspend count is tracked, the thread keeps going.
                 ThreadEvent::Suspend(id) => self.note(format!("(thread {id} suspended: not enforced yet)")),
                 ThreadEvent::Dpc { routine, dpc, context } => {
-                    let id = self.next_dpc_id.fetch_add(1, Ordering::Relaxed);
-                    let _ = std::thread::Builder::new().stack_size(GUEST_STACK).spawn(move || {
-                        CURRENT.with(|c| c.set(id));
-                        precommit_stack();
-                        let Ok(view) = create_thread_block(0) else { return };
-                        install_view(view);
-                        // SAFETY: `routine` is the game's own DPC function (a stdcall taking
-                        // the DPC, its context and two system arguments).
-                        unsafe {
-                            let f: extern "stdcall" fn(u32, u32, u32, u32) = std::mem::transmute(routine as usize);
-                            to_xbox();
-                            f(dpc, context, 0, 0);
-                            to_windows();
-                        }
+                    // Deferred calls run one at a time (on a real machine they run in order at
+                    // DISPATCH level), so one worker thread takes them from a queue; a thread
+                    // per call would pile up thousands of them.
+                    let queue = DPC_QUEUE.get_or_init(|| {
+                        let (tx, rx) = std::sync::mpsc::channel::<(u32, u32, u32)>();
+                        let id = self.next_dpc_id.fetch_add(1, Ordering::Relaxed);
+                        let _ = std::thread::Builder::new().stack_size(GUEST_STACK).spawn(move || {
+                            CURRENT.with(|c| c.set(id));
+                            precommit_stack();
+                            let Ok(view) = create_thread_block(0) else { return };
+                            install_view(view);
+                            while let Ok((routine, dpc, context)) = rx.recv() {
+                                // SAFETY: the game's own DPC function (a stdcall taking the DPC, its
+                                // context and two system arguments).
+                                unsafe {
+                                    let f: extern "stdcall" fn(u32, u32, u32, u32) = std::mem::transmute(routine as usize);
+                                    to_xbox();
+                                    f(dpc, context, 0, 0);
+                                    to_windows();
+                                }
+                                rt().pump_events();
+                            }
+                        });
+                        Mutex::new(tx)
                     });
+                    let _ = queue.lock().unwrap_or_else(|e| e.into_inner()).send((routine, dpc, context));
                 }
             }
         }
@@ -729,10 +743,14 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
             let _ = writeln!(out, "Result: {why}");
         }
     }
+    if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: sampling threads"); }
     // Where is each thread right now? Pause it briefly and read its instruction pointer.
     {
         let ids: Vec<(u32, u32)> = rt.native_ids.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&a, &b)| (a, b)).collect();
-        for (guest, native) in ids {
+        // Pausing a thread that happens to be inside the allocator or a lock can wedge the report,
+        // so this is opt-in: set XBCL_SAMPLE=1.
+        let sampling = std::env::var_os("XBCL_SAMPLE").is_some();
+        for (guest, native) in ids.into_iter().filter(|_| sampling) {
             let samples: Vec<u32> = (0..5).filter_map(|_| { let s = sample_eip(native); std::thread::sleep(Duration::from_millis(7)); s }).collect();
             if !samples.is_empty() {
                 if let Some(r) = sample_regs(native) {
@@ -754,8 +772,10 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
             None => { let _ = writeln!(out, "No frame to write: the display isn't showing anything readable yet"); }
         }
     }
+    if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: samples done"); }
     let _ = writeln!(out, "Kernel calls made: {}", rt.calls.load(Ordering::Relaxed));
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("locking gpu"); }
+    if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: gpu section"); }
     'gpu: {
         // Try, don't wait: if a guest thread is stuck holding it, say so instead of hanging.
         let Some(gpu) = try_lock_for(&rt.gpu) else {
@@ -805,6 +825,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         }
     }
     {
+        if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: other hardware"); }
         if let Some(hw) = try_lock_for(&rt.peripherals) {
             if hw.accesses > 0 {
                 for (i, hc) in hw.usb.iter().enumerate() {
@@ -1006,6 +1027,10 @@ unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
                     let instance = rt().shared.with(|k, _| k.gpu_instance_memory);
                     let mut gpu = rt().gpu.lock().unwrap_or_else(|e| e.into_inner());
                     gpu.instance_memory = instance;
+                    let guess = rt().shared.with(|k, _| k.pushbuffer_guess);
+                    if guess >= 0x8000_0000 {
+                        gpu.initial_get = guess - 0x8000_0000;
+                    }
                     gpu.execute(&mut HostMemory, 0x8000_0000);
                 }
                 let out = ctx as *mut u32;

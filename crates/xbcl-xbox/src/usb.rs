@@ -143,14 +143,25 @@ impl Device for Gamepad {
         if endpoint != 2 {
             return None;
         }
-        // Send a report on every poll: the game's own driver filters repeats, and a
-        // constant stream is what a held button looks like.
+        // Like a real pad: answer a poll with a report only when the state has changed since
+        // the last one sent (and once at the start), otherwise NAK. A report every millisecond
+        // would raise a controller interrupt every millisecond for nothing.
+        if self.sent {
+            return None;
+        }
         self.sent = true;
         Some(self.pad.report())
     }
 
     fn set_pad(&mut self, pad: Pad) {
+        if pad != self.pad {
+            self.sent = false;
+        }
         self.pad = pad;
+    }
+
+    fn reset(&mut self) {
+        self.sent = false;
     }
 }
 
@@ -553,6 +564,9 @@ impl Ohci {
                         Some(data) => {
                             let n = length.min(data.len());
                             mem.write(self.phys(cbp), &data[..n]);
+                            if self.requests.len() < 120 {
+                                self.requests.push(format!("interrupt IN addr {address} ep {endpoint}: {:02x?}", &data[..n]));
+                            }
                         }
                         None => return, // NAK: try again next frame
                     }

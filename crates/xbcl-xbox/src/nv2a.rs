@@ -104,6 +104,10 @@ pub struct Nv2a {
     /// Where the graphics library put the chip's instance memory (its object table), as a
     /// game-memory address; set by the runner once the kernel has handed it out.
     pub instance_memory: u32,
+    /// Where a channel's command buffer starts (physical), used for the first kick when the game
+    /// never programmed the chip's GET pointer; set by the runner from its best guess.
+    pub initial_get: u32,
+    channel_started: [bool; 32],
     /// The 3D engine.
     pub kelvin: crate::kelvin::Kelvin,
 }
@@ -119,7 +123,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), instance_memory: 0 }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -233,7 +237,14 @@ impl Nv2a {
     /// command stream and poll the channel's reference register until the chip
     /// has reached it, which is how they wait for the GPU to finish.
     pub fn execute(&mut self, mem: &mut dyn crate::memory::GuestMemory, buffer: u32) {
-        for kick in std::mem::take(&mut self.kicks) {
+        for mut kick in std::mem::take(&mut self.kicks) {
+            let ch = (kick.channel as usize) & 31;
+            if !self.channel_started[ch] {
+                self.channel_started[ch] = true;
+                if kick.from == 0 && self.initial_get != 0 {
+                    kick.from = self.initial_get;
+                }
+            }
             if std::env::var_os("XBCL_DEBUG").is_some() {
                 eprintln!("executing kick {kick:?} from buffer {buffer:#x}, first word {:?}", mem.read_u32(buffer.wrapping_add(kick.from)));
             }

@@ -49,6 +49,16 @@ This repository builds two apps, and each entry says which one it affects:
   the runner translates device addresses (ranges where the number means itself,
   the rest an offset into the RAM window) and keeps contiguous memory out of
   those ranges.
+- **Server:** fixes found by running the homebrew for longer: deferred
+  procedure calls now run on one worker thread from a queue (a thread per call
+  piled up thousands of 16 MB-stack threads and stalled the game after about
+  ten seconds), the pad only answers a poll when its state changed (like the
+  real one) so it no longer raises a controller interrupt every millisecond,
+  the first command-buffer kick starts where the buffer starts instead of
+  reading all of RAM below it as commands, and reports no longer pause game
+  threads unless asked (`XBCL_SAMPLE=1`), which could wedge them. Scripted
+  presses are delivered as proper input reports (Start shows up as 0x10 in
+  byte 2, A as 0xFF in byte 4).
 - **Docs:** `docs/XBCL_DESIGN.md`, the design for StreamIt's Xbox compatibility
   layer (XBCL, in Rust): a Wine-style layer that runs Xbox One/Series games the
   user owns on a Windows PC, powering a future Xbox channel. Covers scope,
