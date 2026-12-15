@@ -363,7 +363,9 @@ impl Nv2a {
     /// enabled, pending interrupt) so the caller knows to run the game's handler.
     pub fn vblank(&mut self) -> bool {
         *self.regs.entry(0x0060_0100).or_insert(0) |= 1;
-        self.register(PMC_INTR_0) != 0
+        // The master enable (PMC_INTR_EN_0, 0x140) gates every interrupt: until the game turns
+        // it on, the line stays low even though the display's own flag is set.
+        self.regs.get(&0x0000_0140).copied().unwrap_or(0) != 0 && self.register(PMC_INTR_0) != 0
     }
 
     /// The `n` registers touched most often, busiest first: a game stuck
@@ -489,6 +491,8 @@ mod tests {
         let mut gpu = Nv2a::new();
         assert!(!gpu.vblank(), "not enabled: no interrupt");
         gpu.write(MMIO_BASE + 0x60_0140, 4, 1); // enable the display's vblank interrupt
+        assert!(!gpu.vblank(), "the master enable is still off");
+        gpu.write(MMIO_BASE + 0x140, 4, 1);
         assert!(gpu.vblank());
         assert_eq!(gpu.read(MMIO_BASE + PMC_INTR_0, 4) >> 24, 1);
         gpu.write(MMIO_BASE + 0x60_0100, 4, 1); // acknowledged
