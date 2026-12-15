@@ -10403,6 +10403,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "xbcl-vm"
+version = "0.6.0"
+dependencies = [
+ "xbcl-xbox",
+]
+
+[[package]]
 name = "xbcl-xbox"
 version = "0.6.0"
 dependencies = [

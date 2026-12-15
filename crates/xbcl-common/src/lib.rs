@@ -15,9 +15,11 @@
 //! - [`Core`]: the interface every console core provides.
 
 pub mod detect;
+pub mod fatx;
 pub mod handles;
 pub mod package;
 pub mod pe;
+pub mod qcow2;
 pub mod vfs;
 pub mod xbe;
 

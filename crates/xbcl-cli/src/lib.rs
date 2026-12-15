@@ -270,3 +270,60 @@ mod tests {
         eprintln!("{} sections, {} kernel imports, all real exports", xbe.sections.len(), imports.len());
     }
 }
+
+/// The retail Xbox hard drive's fixed partition map: (letter, byte offset, byte size; 0 = to the end of the disk).
+/// From the community's documentation of the layout.
+const PARTITIONS: [(char, u64, u64); 5] = [
+    ('X', 0x0008_0000, 0x2EE8_0000),
+    ('Y', 0x2EF8_0000, 0x2EE8_0000),
+    ('Z', 0x5DE8_0000, 0x2EE8_0000),
+    ('C', 0x8CA8_0000, 0x1F40_0000),
+    ('E', 0xABE8_0000, 0),
+];
+
+/// `xbcl hdd <image.qcow2> [ls <drive> [path] | get <drive> <path> <out file>]`.
+pub fn hdd(args: &[String]) -> Result<String, String> {
+    use xbcl_common::{fatx::Fatx, qcow2::Qcow2};
+    let image = args.first().ok_or("usage: xbcl hdd <image.qcow2> [ls <drive> [path] | get <drive> <path> <out>]")?;
+    let mut disk = Qcow2::open(Path::new(image)).map_err(|e| e.to_string())?;
+    let total = disk.size;
+    let mut out = String::new();
+    let part = |letter: &str| -> Result<(u64, u64), String> {
+        let l = letter.chars().next().ok_or("which drive?")?.to_ascii_uppercase();
+        PARTITIONS.iter().find(|p| p.0 == l).map(|&(_, o, s)| (o, if s == 0 { total - o } else { s })).ok_or_else(|| format!("no drive {l}"))
+    };
+    match args.get(1).map(String::as_str) {
+        None => {
+            for &(letter, offset, size) in &PARTITIONS {
+                let size = if size == 0 { total - offset } else { size };
+                match Fatx::open(&mut disk, offset, size) {
+                    Ok(mut fs) => {
+                        let names: Vec<String> = fs.root().unwrap_or_default().into_iter().map(|e| e.name).collect();
+                        let _ = writeln!(out, "{letter}: FATX at {offset:#x}, root: {}", names.join(" "));
+                    }
+                    Err(_) => {
+                        let _ = writeln!(out, "{letter}: nothing at {offset:#x}");
+                    }
+                }
+            }
+        }
+        Some("ls") => {
+            let (offset, size) = part(args.get(2).ok_or("which drive?")?)?;
+            let mut fs = Fatx::open(&mut disk, offset, size)?;
+            let dir = fs.find(args.get(3).map_or("", String::as_str))?;
+            for e in fs.list(dir.first_cluster)? {
+                let _ = writeln!(out, "{:>10}  {}{}", e.size, e.name, if e.is_dir { "\\" } else { "" });
+            }
+        }
+        Some("get") => {
+            let (offset, size) = part(args.get(2).ok_or("which drive?")?)?;
+            let mut fs = Fatx::open(&mut disk, offset, size)?;
+            let entry = fs.find(args.get(3).ok_or("which file?")?)?;
+            let data = fs.read_file(&entry)?;
+            std::fs::write(args.get(4).ok_or("write it where?")?, &data).map_err(|e| e.to_string())?;
+            let _ = writeln!(out, "{} bytes written", data.len());
+        }
+        Some(other) => return Err(format!("unknown hdd command {other}")),
+    }
+    Ok(out)
+}
