@@ -109,14 +109,34 @@ fn read_ansi_string(mem: &dyn GuestMemory, ptr: u32) -> Option<String> {
 
 /// The name out of an `OBJECT_ATTRIBUTES` (`u32` root handle, `u32` pointer
 /// to the name, `u32` flags).
-fn read_object_name(mem: &dyn GuestMemory, attributes: u32) -> Result<String, u32> {
-    // A non-zero root means "relative to this directory handle". Nothing
-    // we've run does that yet, so say so honestly rather than guessing.
-    if mem.read_u32(attributes).ok_or(STATUS_INVALID_PARAMETER)? != 0 {
-        return Err(STATUS_INVALID_PARAMETER);
-    }
+fn read_object_name(handles: &xbcl_common::handles::HandleTable<Object>, mem: &dyn GuestMemory, attributes: u32) -> Result<String, u32> {
+    let root = mem.read_u32(attributes).ok_or(STATUS_INVALID_PARAMETER)?;
     let name = mem.read_u32(attributes.checked_add(4).ok_or(STATUS_INVALID_PARAMETER)?).ok_or(STATUS_INVALID_PARAMETER)?;
-    read_ansi_string(mem, name).ok_or(STATUS_INVALID_PARAMETER)
+    let name = if name == 0 { String::new() } else { read_ansi_string(mem, name).ok_or(STATUS_INVALID_PARAMETER)? };
+    // A full drive path (`D:\Media\x`) needs no root, whatever handle came with it.
+    if root == 0 || is_drive_path(&name) {
+        return Ok(name);
+    }
+    // A non-zero root means "relative to this open directory": games open the
+    // game folder once and then ask for each file by its short name. The result
+    // is spelled the way the file system layer wants it (`D:\folder\name`), and
+    // [`vfs_path`] knows not to look such a path up in the device namespace.
+    match handles.get(root) {
+        Ok(Object::File(dir)) if dir.directory => {
+            if name.is_empty() {
+                Ok(dir.path.clone())
+            } else {
+                Ok(format!("{}\\{}", dir.path.trim_end_matches('\\'), name.trim_start_matches('\\')))
+            }
+        }
+        _ => Err(STATUS_INVALID_HANDLE),
+    }
+}
+
+/// Whether `path` is already a drive path (`D:\...`) rather than a device-namespace name.
+fn is_drive_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
 /// Fills in an `IO_STATUS_BLOCK` (status, then how many bytes / what
@@ -178,7 +198,7 @@ impl Kernel {
         if handle_out == 0 {
             return fail(mem, iosb, STATUS_INVALID_PARAMETER);
         }
-        let path = match read_object_name(mem, attributes) {
+        let path = match read_object_name(&self.handles, mem, attributes) {
             Ok(p) => p,
             Err(status) => return fail(mem, iosb, status),
         };
@@ -215,8 +235,11 @@ impl Kernel {
             let host = self.vfs.resolve_write(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
             return Ok((OpenFile { path: vpath, host, pos: 0, writable: true, directory: false }, FILE_OPENED));
         }
-        let target = self.namespace.resolve(path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
-        let vpath = target.to_vfs_path();
+        let vpath = if is_drive_path(path) {
+            path.to_string()
+        } else {
+            self.namespace.resolve(path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?.to_vfs_path()
+        };
         let existing = self.vfs.resolve_read(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
         let exists = existing.is_some();
         let is_dir = existing.as_ref().is_some_and(|p| p.is_dir());
@@ -484,12 +507,17 @@ impl Kernel {
     /// `NtQueryFullAttributesFile`: size and attributes by *name*, without
     /// opening. Games use it to ask "is that file there, and how big?"
     pub(crate) fn nt_query_full_attributes_file(&mut self, mem: &mut dyn GuestMemory, attributes: u32, out: u32) -> u32 {
-        let path = match read_object_name(mem, attributes) {
+        let path = match read_object_name(&self.handles, mem, attributes) {
             Ok(p) => p,
             Err(status) => return status,
         };
-        let Ok(target) = self.namespace.resolve(&path) else { return STATUS_OBJECT_PATH_NOT_FOUND };
-        let host = match self.vfs.resolve_read(&target.to_vfs_path()) {
+        let vpath = if is_drive_path(&path) {
+            path.clone()
+        } else {
+            let Ok(target) = self.namespace.resolve(&path) else { return STATUS_OBJECT_PATH_NOT_FOUND };
+            target.to_vfs_path()
+        };
+        let host = match self.vfs.resolve_read(&vpath) {
             Ok(Some(host)) => host,
             Ok(None) => return STATUS_OBJECT_NAME_NOT_FOUND,
             Err(_) => return STATUS_OBJECT_PATH_NOT_FOUND,
@@ -520,7 +548,7 @@ impl Kernel {
     }
 
     pub(crate) fn nt_open_symbolic_link_object(&mut self, mem: &mut dyn GuestMemory, handle_out: u32, attributes: u32) -> u32 {
-        let name = match read_object_name(mem, attributes) {
+        let name = match read_object_name(&self.handles, mem, attributes) {
             Ok(n) => n,
             Err(status) => return status,
         };

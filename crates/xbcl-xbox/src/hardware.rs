@@ -72,7 +72,23 @@ impl Kernel {
     /// The address-range limits are ignored (our whole pool is "low").
     pub(crate) fn mm_allocate_contiguous_ex(&mut self, size: u32, alignment: u32) -> Outcome {
         let align = alignment.max(4096).next_power_of_two();
-        Outcome::Return(self.contiguous.alloc(size, align).unwrap_or(0))
+        let at = self.contiguous.alloc(size, align).unwrap_or(0);
+        if size == 0x8_0000 && self.pushbuffer_guess == 0 {
+            self.pushbuffer_guess = at;
+        }
+        Outcome::Return(at)
+    }
+
+    /// `HalReadWritePCISpace(bus, slot, register, buffer, length, write)`: the
+    /// kernel's way to peek at PCI configuration. A read fills the buffer with
+    /// zeros (nothing is modelled behind it yet); a write is accepted and dropped.
+    /// Zeros matter: the buffer is usually an uninitialised local on the game's
+    /// stack, and leaving it alone hands the game garbage.
+    pub(crate) fn hal_read_write_pci_space(&mut self, mem: &mut dyn GuestMemory, buffer: u32, length: u32, write: u32) -> Outcome {
+        if write & 0xFF == 0 && length <= 256 && !mem.write(buffer, &vec![0u8; length as usize]) {
+            return Outcome::BadAddress;
+        }
+        Outcome::Return(0)
     }
 
     /// `MmClaimGpuInstanceMemory(&padding_bytes)`: the graphics library asks for

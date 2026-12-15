@@ -233,6 +233,10 @@ pub struct Kernel {
     pub display: Option<crate::hardware::DisplayMode>,
     /// Where the GPU's instance memory was put, once claimed.
     pub gpu_instance_memory: u32,
+    /// Our best guess at the graphics library's command buffer: the first 512 KB
+    /// contiguous block it asked for. (A stand-in until the chip finds it the
+    /// way hardware does, through a DMA object.)
+    pub pushbuffer_guess: u32,
     pub(crate) timers: std::collections::HashMap<u32, crate::dispatch::ArmedTimer>,
     pub(crate) threads: std::collections::HashMap<u32, crate::threads::ThreadState>,
     pub(crate) thread_events: Vec<crate::threads::ThreadEvent>,
@@ -254,6 +258,7 @@ impl Kernel {
             irql: 0,
             display: None,
             gpu_instance_memory: 0,
+            pushbuffer_guess: 0,
             timers: std::collections::HashMap::new(),
             threads: std::collections::HashMap::new(),
             thread_events: Vec::new(),
@@ -377,7 +382,8 @@ impl Kernel {
             "RtlLeaveCriticalSection" => self.rtl_leave_critical_section(mem, a(0)),
             "AvSetDisplayMode" => self.av_set_display_mode(a(2), a(3), a(4), a(5)),
             "AvGetSavedDataAddress" => Outcome::Return(0),
-            "AvSetSavedDataAddress" | "AvSendTVEncoderOption" | "HalInitiateShutdown" | "HalReadWritePCISpace" | "HalRegisterShutdownNotification" => Outcome::Return(0),
+            "AvSetSavedDataAddress" | "AvSendTVEncoderOption" | "HalInitiateShutdown" | "HalRegisterShutdownNotification" => Outcome::Return(0),
+            "HalReadWritePCISpace" => self.hal_read_write_pci_space(mem, a(3), a(4), a(5)),
             "HalGetInterruptVector" => self.hal_get_interrupt_vector(mem, a(0), a(1)),
             "KeInitializeInterrupt" | "KeDisconnectInterrupt" => Outcome::Return(0),
             "KeConnectInterrupt" => Outcome::Return(1), // nothing fires interrupts yet, but "connected" is the truthful answer

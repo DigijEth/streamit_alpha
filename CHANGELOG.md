@@ -155,6 +155,21 @@ This repository builds two apps, and each entry says which one it affects:
   hundred thousand register accesses; the run ends in a stack overflow after
   the first buffer is submitted, which is the next thing to find out. Reports
   now show the busiest registers and the instruction that touched them last.
+- **Server:** the homebrew now gets through Direct3D's whole start-up and into
+  audio and input setup (thousands of kernel calls instead of a few hundred).
+  What it took: the command processor reads the game's command buffer when
+  the game says it is full (headers, jumps, calls, returns, and "set
+  reference", which games poll to wait for the GPU); interrupt-status
+  registers clear when acknowledged and the command processor reports idle;
+  USB host controllers (OHCI) that report no device plugged in; an audio
+  front-end register that reads "booted"; relative file opens and plain
+  `D:\...` paths; the guest stack is now 16 MB (the instruction decoder's
+  tables overflowed 1 MB in a debug build); the game's thread block reads 0
+  for the "deferred call running" flag; and the runner relaunches itself when
+  Windows happens to occupy the game's address range. Reports list the calls
+  that failed, a rough backtrace on a crash, and the busiest registers. It
+  currently stops inside DirectSound's start-up, whose own allocator returns
+  nothing; no frame is drawn yet.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

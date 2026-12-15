@@ -30,6 +30,7 @@ pub mod kernel;
 pub mod memory;
 pub mod namespace;
 pub mod nv2a;
+pub mod peripherals;
 pub mod ports;
 pub mod rtl;
 pub mod shared;

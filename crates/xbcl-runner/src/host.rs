@@ -86,3 +86,14 @@ impl GuestMemory for HostMemory {
     }
 }
 
+
+/// What Windows says about the page at `addr`, for error messages.
+pub fn describe(addr: u32) -> String {
+    let mut info = MemoryBasicInformation { base_address: 0, allocation_base: 0, allocation_protect: 0, region_size: 0, state: 0, protect: 0, kind: 0 };
+    // SAFETY: VirtualQuery only fills `info`.
+    let got = unsafe { VirtualQuery(addr as usize as *const u8, &mut info, std::mem::size_of::<MemoryBasicInformation>()) };
+    if got == 0 {
+        return "unknown".into();
+    }
+    format!("region {:#x}..{:#x}, state {:#x}, type {:#x}, protect {:#x}", info.base_address, info.base_address + info.region_size, info.state, info.kind, info.protect)
+}

@@ -37,16 +37,36 @@ const PBUS_PCI_NV_0: u32 = 0x0000_1800; // a mirror of the PCI configuration hea
 const PFB_CFG0: u32 = 0x0010_0200;
 const PFB_CSTATUS: u32 = 0x0010_020C;
 /// Write-back cache flush: the game sets bit 16 and waits for the chip to clear it.
+const PFIFO_RUNOUT_STATUS: u32 = 0x0000_2400;
+const PFIFO_CACHE1_STATUS: u32 = 0x0000_3214;
+const PFIFO_CACHE1_DMA_PUSH: u32 = 0x0000_3220;
 const PFB_WBC: u32 = 0x0010_0410;
 const PFB_WBC_FLUSH: u32 = 0x0001_0000;
+/// Interrupt-status registers of the chip's engines (bus, command processor, video,
+/// timer, 3D engine, display), which are cleared by writing ones to them.
+fn is_write_one_to_clear(offset: u32) -> bool {
+    matches!(offset, 0x0000_1100 | 0x0000_2100 | 0x0000_8100 | 0x0000_9100 | 0x0040_0100 | 0x0060_0100 | 0x0068_0100)
+}
+
 /// The per-channel control blocks (PFIFO "USER" area), and the offset of PUT inside each.
 const USER_BASE: u32 = 0x0080_0000;
 const USER_END: u32 = 0x00A0_0000;
 const USER_DMA_PUT: u32 = 0x40;
+const USER_REF: u32 = 0x48;
+/// The channel method that stores a number in the reference register.
+const METHOD_SET_REFERENCE: u32 = 0x50;
 const PTIMER_NUMERATOR: u32 = 0x0000_9200;
 const PTIMER_DENOMINATOR: u32 = 0x0000_9210;
 const PTIMER_TIME_0: u32 = 0x0000_9400;
 const PTIMER_TIME_1: u32 = 0x0000_9410;
+
+/// A range of a channel's command buffer the game has just made available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kick {
+    channel: u32,
+    from: u32,
+    to: u32,
+}
 
 /// One recorded register access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +87,12 @@ pub struct Nv2a {
     pub accesses: u64,
     /// How many times each register was read or written, to spot a polling loop.
     pub counts: HashMap<u32, u64>,
+    /// Command-buffer ranges the game has handed over that [`Nv2a::execute`] hasn't read yet.
+    kicks: Vec<Kick>,
+    /// The first commands executed, as (channel, method, data), for the report.
+    pub commands: Vec<(u32, u32, u32)>,
+    /// How many times each method was called, whatever its data.
+    pub method_counts: HashMap<u32, u64>,
 }
 
 /// How many accesses we keep for the report.
@@ -80,7 +106,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new() }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), kicks: Vec::new(), commands: Vec::new(), method_counts: HashMap::new() }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -102,6 +128,12 @@ impl Nv2a {
             PFB_CFG0 => 0x0000_0003,
             PFB_CSTATUS => 64 * 1024 * 1024,
             // A flush finishes the instant it is asked for, so the busy bit never reads back set.
+            // The command processor reports itself idle: its cache and its run-out
+            // queue are empty (bit 4 set in both status registers) and its DMA pusher
+            // is not busy (bit 4 of the push register clear). Games wait for exactly
+            // this before reconfiguring it.
+            PFIFO_RUNOUT_STATUS | PFIFO_CACHE1_STATUS => self.regs.get(&offset).copied().unwrap_or(0) | 0x10,
+            PFIFO_CACHE1_DMA_PUSH => self.regs.get(&offset).copied().unwrap_or(0) & !0x10,
             PFB_WBC => self.regs.get(&offset).copied().unwrap_or(0) & !PFB_WBC_FLUSH,
             // The timer counts in units of numerator/denominator nanoseconds;
             // a plain 1:1 count keeps the arithmetic obvious.
@@ -138,7 +170,14 @@ impl Nv2a {
             _ => 0xFFFF_FFFF,
         } << shift;
         let old = self.regs.get(&aligned).copied().unwrap_or(0);
-        self.regs.insert(aligned, (old & !mask) | ((value << shift) & mask));
+        if is_write_one_to_clear(aligned) {
+            // Interrupt-status registers: writing a 1 acknowledges (clears) that bit;
+            // the written value is never stored. A game that acknowledges and then
+            // reads back must see the bit gone.
+            self.regs.insert(aligned, old & !((value << shift) & mask));
+        } else {
+            self.regs.insert(aligned, (old & !mask) | ((value << shift) & mask));
+        }
         // The command processor. Each of the 32 channels has a control block at
         // 0x800000 + channel * 0x10000; the game fills a command buffer in memory,
         // then moves PUT (+0x40) to the end of what it wrote and waits for GET
@@ -146,9 +185,75 @@ impl Nv2a {
         // in instantly: GET jumps to PUT. Real command execution comes next, and
         // will read the buffer between the old GET and the new PUT.
         if (USER_BASE..USER_END).contains(&aligned) && aligned & 0xFFFF == USER_DMA_PUT {
-            self.regs.insert(aligned + 4, self.regs[&aligned]);
+            let channel = (aligned - USER_BASE) >> 16;
+            let put = self.regs[&aligned];
+            let old_get = self.regs.get(&(aligned + 4)).copied().unwrap_or(0);
+            self.kicks.push(Kick { channel, from: old_get, to: put });
+            self.regs.insert(aligned + 4, put);
         }
         self.record(Access { offset, size, value, write: true });
+    }
+
+    /// Reads and carries out the command-buffer ranges the game has kicked
+    /// since the last call. `buffer` is where the channel's command buffer starts
+    /// in the game's memory (a real chip finds it through a DMA object in
+    /// instance memory; until that is modelled the runner supplies it).
+    ///
+    /// A command is a header word followed by data words. The header says which
+    /// method (register of the 3D engine or of the channel itself) the data goes
+    /// to, and how many words there are. Besides plain methods there are jumps,
+    /// calls and returns that redirect the reader.
+    ///
+    /// Only the methods that change what the game can *observe* are acted on so
+    /// far; the rest are counted and the first few hundred recorded. The one that
+    /// matters most is "set reference" (0x50): games write a number into the
+    /// command stream and poll the channel's reference register until the chip
+    /// has reached it, which is how they wait for the GPU to finish.
+    pub fn execute(&mut self, mem: &dyn crate::memory::GuestMemory, buffer: u32) {
+        for kick in std::mem::take(&mut self.kicks) {
+            let mut at = kick.from;
+            let mut return_to = None;
+            let mut budget = 1_000_000; // a runaway jump loop must not hang the emulator
+            while at != kick.to && budget > 0 {
+                budget -= 1;
+                let Some(header) = mem.read_u32(buffer.wrapping_add(at)) else { break };
+                at = at.wrapping_add(4);
+                if header & 0xE000_0003 == 0x2000_0000 {
+                    at = header & 0x1FFF_FFFC; // jump
+                } else if header & 3 == 2 {
+                    return_to = Some(at);
+                    at = header & 0xFFFF_FFFC; // call
+                } else if header == 0x0002_0000 {
+                    if let Some(back) = return_to.take() {
+                        at = back;
+                    }
+                } else {
+                    let count = (header >> 18) & 0x7FF;
+                    let subchannel = (header >> 13) & 7;
+                    let mut method = header & 0x1FFC;
+                    let increasing = header & 0x4000_0000 == 0;
+                    for _ in 0..count {
+                        let Some(data) = mem.read_u32(buffer.wrapping_add(at)) else { break };
+                        at = at.wrapping_add(4);
+                        self.method(kick.channel, subchannel, method, data);
+                        if increasing {
+                            method += 4;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn method(&mut self, channel: u32, subchannel: u32, method: u32, data: u32) {
+        *self.method_counts.entry(method).or_insert(0) += 1;
+        if self.commands.len() < 300 {
+            self.commands.push((channel, method | (subchannel << 16), data));
+        }
+        if method == METHOD_SET_REFERENCE {
+            // The reference value shows up where the game polls for it.
+            self.regs.insert(USER_BASE + (channel << 16) + USER_REF, data);
+        }
     }
 
     /// The `n` registers touched most often, busiest first: a game stuck
@@ -206,12 +311,63 @@ mod tests {
     }
 
     #[test]
+    fn kicked_commands_are_read_and_set_reference_reaches_the_register() {
+        use crate::memory::{FlatMemory, GuestMemory};
+        let mut mem = FlatMemory::new(0x1000, 0x100);
+        // header: 1 word, subchannel 0, method 0x50; data 0xCAFE
+        mem.write_u32(0x1000, (1 << 18) | 0x50);
+        mem.write_u32(0x1004, 0xCAFE);
+        // header: 2 increasing words, subchannel 1, method 0x100; data 7, 8
+        mem.write_u32(0x1008, (2 << 18) | (1 << 13) | 0x100);
+        mem.write_u32(0x100C, 7);
+        mem.write_u32(0x1010, 8);
+        let mut gpu = Nv2a::new();
+        gpu.write(MMIO_BASE + 0x80_0040, 4, 0x14);
+        gpu.execute(&mem, 0x1000);
+        assert_eq!(gpu.read(MMIO_BASE + 0x80_0048, 4), 0xCAFE);
+        assert_eq!(gpu.commands, vec![(0, 0x50, 0xCAFE), (0, 0x1_0100, 7), (0, 0x1_0104, 8)]);
+        assert_eq!(gpu.method_counts[&0x104], 1);
+    }
+
+    #[test]
+    fn jumps_and_returns_redirect_the_reader() {
+        use crate::memory::{FlatMemory, GuestMemory};
+        let mut mem = FlatMemory::new(0x1000, 0x100);
+        mem.write_u32(0x1000, 0x2000_0000 | 0x20); // jump to offset 0x20
+        mem.write_u32(0x1020, (1 << 18) | 0x50);
+        mem.write_u32(0x1024, 0x77);
+        let mut gpu = Nv2a::new();
+        gpu.write(MMIO_BASE + 0x80_0040, 4, 0x28);
+        gpu.execute(&mem, 0x1000);
+        assert_eq!(gpu.read(MMIO_BASE + 0x80_0048, 4), 0x77);
+    }
+
+    #[test]
     fn the_command_processor_catches_up_instantly() {
         let mut gpu = Nv2a::new();
         gpu.write(MMIO_BASE + 0x80_0040, 4, 0x1234);
         assert_eq!(gpu.read(MMIO_BASE + 0x80_0044, 4), 0x1234, "GET follows PUT on channel 0");
         gpu.write(MMIO_BASE + 0x81_0040, 4, 0x99);
         assert_eq!(gpu.read(MMIO_BASE + 0x81_0044, 4), 0x99, "and on channel 1");
+    }
+
+    #[test]
+    fn interrupt_status_registers_clear_when_acknowledged() {
+        let mut gpu = Nv2a::new();
+        // A set bit can only appear from inside the chip; model that with a direct poke.
+        gpu.regs.insert(0x40_0100, 0x1010);
+        assert_eq!(gpu.read(MMIO_BASE + 0x40_0100, 4), 0x1010);
+        gpu.write(MMIO_BASE + 0x40_0100, 4, 0x1000);
+        assert_eq!(gpu.read(MMIO_BASE + 0x40_0100, 4), 0x0010, "only the acknowledged bit cleared");
+    }
+
+    #[test]
+    fn the_command_processor_reports_idle() {
+        let mut gpu = Nv2a::new();
+        assert_eq!(gpu.read(MMIO_BASE + PFIFO_CACHE1_STATUS, 4) & 0x10, 0x10);
+        assert_eq!(gpu.read(MMIO_BASE + PFIFO_RUNOUT_STATUS, 4) & 0x10, 0x10);
+        gpu.write(MMIO_BASE + PFIFO_CACHE1_DMA_PUSH, 4, 0x10);
+        assert_eq!(gpu.read(MMIO_BASE + PFIFO_CACHE1_DMA_PUSH, 4) & 0x10, 0, "never busy");
     }
 
     #[test]

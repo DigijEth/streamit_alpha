@@ -32,7 +32,7 @@ use crate::stubs;
 const MB: usize = 1024 * 1024;
 /// Guest threads get 1 MB of stack. (A real Xbox thread gets whatever the
 /// game asked for, typically 64 KB, so this is generous.)
-const GUEST_STACK: usize = MB;
+const GUEST_STACK: usize = 16 * MB;
 
 /// How a run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +74,9 @@ struct Runtime {
     /// The last few kernel calls, for the report: a crash is much easier to
     /// understand with "and right before that it did X".
     recent: Mutex<VecDeque<String>>,
+    /// Kernel calls that failed (an error status, or an allocator giving back null): the
+    /// likeliest reason a game later goes wrong.
+    failures: Mutex<Vec<String>>,
     calls: AtomicU64,
     /// Ids for DPC worker threads (kept far from the game's own thread ids).
     next_dpc_id: AtomicU32,
@@ -82,8 +85,15 @@ struct Runtime {
     /// The graphics chip's register file.
     gpu: Mutex<xbcl_xbox::nv2a::Nv2a>,
     ports: Mutex<xbcl_xbox::ports::Ports>,
+    peripherals: Mutex<xbcl_xbox::peripherals::Peripherals>,
     /// The address of the instruction that most recently touched the GPU (to find polling loops).
     last_gpu_eip: AtomicU32,
+    last_periph_eip: AtomicU32,
+    /// A sample of the stack at a GPU access (every few thousandth one): who is making them.
+    gpu_sample: Mutex<Vec<u32>>,
+    gpu_sample_counter: AtomicU32,
+    /// Named address ranges, to say where an address in a report lives.
+    regions: Vec<(&'static str, u32, u32)>,
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -103,6 +113,14 @@ fn rt() -> &'static Runtime {
 }
 
 impl Runtime {
+    /// "game image+0x1234" style description of an address.
+    fn where_is(&self, addr: u32) -> String {
+        match self.regions.iter().find(|(_, s, e)| addr >= *s && addr < *e) {
+            Some((name, s, _)) => format!("{addr:#x} ({name}+{:#x})", addr - s),
+            None => format!("{addr:#x} ({})", module_at(addr)),
+        }
+    }
+
     fn stop(&self, why: Stop) {
         let mut s = self.stop.lock().unwrap_or_else(|e| e.into_inner());
         s.get_or_insert(why); // the first reason is the real one
@@ -158,6 +176,7 @@ fn spawn_guest_thread(spec: ThreadSpec, is_entry: bool) {
     rt().gates.lock().unwrap_or_else(|e| e.into_inner()).insert(spec.id, Arc::clone(&gate));
     let _ = std::thread::Builder::new().stack_size(GUEST_STACK).spawn(move || {
         CURRENT.with(|c| c.set(spec.id));
+        precommit_stack();
         let view = match create_thread_block(spec.tls_size) {
             Ok(view) => view,
             Err(e) => {
@@ -232,10 +251,21 @@ fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
     let strs = if name == "RtlEqualString" { ansi_at(argv.first().copied().unwrap_or(0)).zip(ansi_at(argv.get(1).copied().unwrap_or(0))).map(|(a, b)| format!("  {a:?} vs {b:?}")) } else { None };
     let io = if name == "NtReadFile" || name == "NtWriteFile" { xbcl_xbox::GuestMemory::read_u64(&HostMemory, argv.get(7).copied().unwrap_or(0)).map(|o| format!("  at offset {o:#x}, {} bytes", argv.get(6).copied().unwrap_or(0))) } else { None };
     let link = if name == "IoCreateSymbolicLink" { ansi_at(argv.first().copied().unwrap_or(0)).zip(ansi_at(argv.get(1).copied().unwrap_or(0))).map(|(a, b)| format!("  {a:?} -> {b:?}")) } else { None };
-    let path = if matches!(name, "NtOpenFile" | "NtCreateFile") { object_name(argv.get(2).copied().unwrap_or(0)) } else { None };
+    let path = match name { "NtOpenFile" | "NtCreateFile" => object_name(argv.get(2).copied().unwrap_or(0)), "NtQueryFullAttributesFile" => object_name(argv.first().copied().unwrap_or(0)), _ => None };
     let path = path.map(|p| format!("  path={p:?}")).unwrap_or_default();
     let path = format!("{path}{}{}{}", io.unwrap_or_default(), link.unwrap_or_default(), strs.unwrap_or_default());
     rt.note(format!("[t{id}] {name}({shown}) -> {out:?}{path}"));
+    let failed = match &out {
+        Outcome::Return(v) if (name.starts_with("Ex") || name.starts_with("Mm")) && name.contains("Allocate") => *v == 0,
+        Outcome::Return(v) if name.starts_with("Nt") || name.starts_with("Io") => *v >= 0xC000_0000,
+        _ => false,
+    };
+    if failed {
+        let mut f = rt.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if f.len() < 40 {
+            f.push(format!("[t{id}] {name}({shown}) -> {out:?}{path}"));
+        }
+    }
 
     match out {
         Outcome::Return(v) => u64::from(v),
@@ -279,11 +309,45 @@ fn ansi_at(string: u32) -> Option<String> {
 fn object_name(attributes: u32) -> Option<String> {
     use xbcl_xbox::GuestMemory;
     let mem = HostMemory;
+    let root = mem.read_u32(attributes)?;
     let name_ptr = mem.read_u32(attributes.wrapping_add(4))?;
     let len = mem.read_u16(name_ptr)? as usize;
     let buf = mem.read_u32(name_ptr.wrapping_add(4))?;
     let mut bytes = vec![0u8; len];
     mem.read(buf, &mut bytes).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+extern "system" {
+    fn GetModuleHandleExA(flags: u32, address: *const u8, module: *mut isize) -> i32;
+    fn GetModuleFileNameA(module: isize, name: *mut u8, size: u32) -> u32;
+}
+
+/// Which Windows module (DLL or the program itself) holds this address, by file name.
+fn module_at(addr: u32) -> String {
+    let mut module = 0isize;
+    // 0x6 = look the module up by address, without bumping its reference count.
+    // SAFETY: plain Win32 lookups with valid out-pointers.
+    unsafe {
+        if GetModuleHandleExA(0x6, addr as usize as *const u8, &mut module) == 0 {
+            return "not in any module".into();
+        }
+        let mut name = [0u8; 260];
+        let n = GetModuleFileNameA(module, name.as_mut_ptr(), 260) as usize;
+        let full = String::from_utf8_lossy(&name[..n.min(260)]).into_owned();
+        format!("inside {} base {:#x}", full.rsplit('\\').next().unwrap_or(&full), module)
+    }
+}
+
+/// Locks a mutex, waiting up to a second; `None` if something still holds it.
+fn try_lock_for<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
+    for _ in 0..200 {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    None
 }
 
 /// `path` may be the `.xbe` itself or the folder holding `default.xbe`.
@@ -309,7 +373,7 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
     let game_dir = xbe_path.parent().map(Path::to_path_buf).unwrap_or_default();
 
     // 1. The image goes at the address it was built for.
-    let base = host::alloc(xbe.base_addr, image.len()).ok_or("couldn't reserve the game's own address range in this process")?;
+    let base = host::alloc(xbe.base_addr, image.len()).ok_or_else(|| format!("{} ({}; next: {})", crate::ADDRESS_CLASH, host::describe(xbe.base_addr), host::describe(0x70000)))?;
     if base != xbe.base_addr {
         return Err(format!("the game wants {:#x} but Windows gave {base:#x}", xbe.base_addr));
     }
@@ -395,6 +459,20 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         let r = |o: u32| xbcl_xbox::GuestMemory::read_u32(&mem, xbe.tls_addr + o).unwrap_or(0);
         (r(0), r(4), r(16))
     });
+    // The instruction decoder builds big lookup tables the first time it is used,
+    // and in a debug build that takes far more than a game thread's 1 MB of
+    // stack (the first GPU access would then overflow it). Do that once now, on a
+    // thread with plenty of room; the tables are shared by every later decode.
+    std::thread::Builder::new()
+        .stack_size(64 * MB)
+        .spawn(|| {
+            let mut regs = crate::mmio::Regs::default();
+            let mut sink = NullDevice;
+            let _ = crate::mmio::emulate(&[0x90], &mut regs, 0, &mut sink);
+        })
+        .map_err(|e| format!("couldn't start the warm-up thread: {e}"))?
+        .join()
+        .map_err(|_| "the instruction decoder failed to start".to_string())?;
     // 5. Go.
     install_crash_handler();
     let runtime = Runtime {
@@ -403,12 +481,18 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         stop: Mutex::new(None),
         stop_changed: Condvar::new(),
         recent: Mutex::new(VecDeque::new()),
+        failures: Mutex::new(Vec::new()),
         calls: AtomicU64::new(0),
         next_dpc_id: AtomicU32::new(0x1000),
         tls_template,
         gpu: Mutex::new(xbcl_xbox::nv2a::Nv2a::new()),
         ports: Mutex::new(xbcl_xbox::ports::Ports::new()),
+        peripherals: Mutex::new(xbcl_xbox::peripherals::Peripherals::new()),
         last_gpu_eip: AtomicU32::new(0),
+        last_periph_eip: AtomicU32::new(0),
+        gpu_sample: Mutex::new(Vec::new()),
+        gpu_sample_counter: AtomicU32::new(0),
+        regions: vec![("game image", xbe.base_addr, xbe.base_addr + image.len() as u32), ("kernel pool", pool.0, pool.1), ("virtual memory", virtual_range.0, virtual_range.1), ("console RAM", contiguous.0, contiguous.1)],
     };
     RUNTIME.set(runtime).map_err(|_| "the runner can only run one game per process")?;
     spawn_guest_thread(ThreadSpec { id: 1, start_routine: xbe.entry_point, context: 0, system_routine: 0, tls_size: 0, suspended: false }, true);
@@ -444,25 +528,43 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
     }
     let _ = writeln!(out, "Kernel calls made: {}", rt.calls.load(Ordering::Relaxed));
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("locking gpu"); }
-    {
-        // try, don't wait: if a guest thread is stuck holding it, say so instead of hanging
-        let gpu = (0..200).find_map(|_| match rt.gpu.try_lock() { Ok(g) => Some(g), Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()), Err(_) => { std::thread::sleep(Duration::from_millis(5)); None } });
-        let Some(gpu) = gpu else {
+    'gpu: {
+        // Try, don't wait: if a guest thread is stuck holding it, say so instead of hanging.
+        let Some(gpu) = try_lock_for(&rt.gpu) else {
             let _ = writeln!(out, "GPU state: locked by a game thread that never let go");
-            return Ok(out);
+            break 'gpu;
         };
         if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("got gpu"); }
         if gpu.accesses > 0 {
             let _ = writeln!(out, "GPU register accesses: {} (first {} shown)", gpu.accesses, gpu.trace.len().min(60));
             let _ = writeln!(out, "  last GPU access came from eip={:#x}", rt.last_gpu_eip.load(Ordering::Relaxed));
+            let _ = writeln!(out, "  stack at a recent GPU access: {:x?}", rt.gpu_sample.lock().unwrap_or_else(|e| e.into_inner()));
             let _ = writeln!(out, "  busiest registers: {}", gpu.busiest(6).iter().map(|(o, c)| format!("{o:#08x} x{c}")).collect::<Vec<_>>().join(", "));
+            let mut methods: Vec<_> = gpu.method_counts.iter().collect();
+            methods.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m));
+            let _ = writeln!(out, "  command-buffer methods run: {}", methods.iter().take(10).map(|(m, c)| format!("{m:#x} x{c}")).collect::<Vec<_>>().join(", "));
+            for (ch, m, d) in gpu.commands.iter().take(40) {
+                let _ = writeln!(out, "  cmd ch{ch} sub{} method {:#x} data {d:#x}", m >> 16, m & 0xFFFF);
+            }
             for a in gpu.trace.iter().take(60) {
                 let _ = writeln!(out, "  {} {:#08x} ({} byte{}) {:#x}", if a.write { "write" } else { "read " }, a.offset, a.size, if a.size == 1 { "" } else { "s" }, a.value);
             }
         }
     }
     {
-        let ports = rt.ports.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hw) = try_lock_for(&rt.peripherals) {
+            if hw.accesses > 0 {
+                let _ = writeln!(out, "Other hardware register accesses: {}", hw.accesses);
+                let _ = writeln!(out, "  last access came from eip={:#x}", rt.last_periph_eip.load(Ordering::Relaxed));
+                let _ = writeln!(out, "  busiest: {}", hw.busiest(5).iter().map(|(a, c)| format!("{a:#x} x{c}")).collect::<Vec<_>>().join(", "));
+                for a in hw.trace.iter().take(30) {
+                    let _ = writeln!(out, "  {} {:#010x} ({} byte{}) {:#x}", if a.write { "write" } else { "read " }, a.addr, a.size, if a.size == 1 { "" } else { "s" }, a.value);
+                }
+            }
+        }
+    }
+    {
+        let Some(ports) = try_lock_for(&rt.ports) else { return Ok(out) };
         if ports.accesses > 0 {
             let _ = writeln!(out, "I/O port accesses: {}", ports.accesses);
             for a in ports.trace.iter().take(30) {
@@ -479,6 +581,15 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         let _ = writeln!(out, "Debug output:");
         for line in debug.iter().take(40) {
             let _ = writeln!(out, "  {line}");
+        }
+    }
+    {
+        let f = rt.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if !f.is_empty() {
+            let _ = writeln!(out, "Kernel calls that failed:");
+            for line in f.iter() {
+                let _ = writeln!(out, "  {line}");
+            }
         }
     }
     let _ = writeln!(out, "Last kernel calls:");
@@ -522,10 +633,29 @@ extern "system" {
 const CTX_EDI: usize = 156 / 4;
 
 unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
+    // A fault inside the handler itself would re-enter it, and so on until the
+    // stack runs out. Count the nesting and stop it early with a clear message.
+    thread_local! { static DEPTH: Cell<u32> = const { Cell::new(0) }; }
+    let depth = DEPTH.with(|d| { d.set(d.get() + 1); d.get() });
+    if depth > 3 && RUNTIME.get().is_some() {
+        let rec = &*(*info).record;
+        rt().stop(Stop::Crashed(format!("the crash handler faulted inside itself: exception {:#x} at {:#x} (params {:#x?})", rec.code, rec.address, &rec.parameters[..rec.parameter_count.min(4) as usize])));
+        park_forever();
+    }
+    let result = on_exception_inner(info);
+    DEPTH.with(|d| d.set(d.get() - 1));
+    result
+}
+
+unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
     const CONTINUE_SEARCH: i32 = 0;
     let (rec, ctx) = (&*(*info).record, (*info).context);
     // Ignore the harmless ones (debugger breakpoints, C++ throws and the like).
     let fatal = matches!(rec.code, 0xC000_0005 | 0xC000_001D | 0xC000_0096 | 0xC000_0094 | 0xC000_00FD | 0xC000_0006);
+    if !fatal && RUNTIME.get().is_some() {
+        // Not one we act on, but worth a line in the report: it is the first sign of trouble.
+        rt().note(format!("(exception {:#x} at {:#x} passed to Windows)", rec.code, rec.address));
+    }
     if !fatal || RUNTIME.get().is_none() {
         return CONTINUE_SEARCH;
     }
@@ -539,6 +669,26 @@ unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
     // A touch of the GPU's registers isn't a crash: carry the instruction out
     // against the register model and let the game carry on.
     let mut gpu_note = String::new();
+    if rec.code == 0xC000_0005 && matches!(rec.parameters[0], 0 | 1) && xbcl_xbox::peripherals::is_peripheral_address(rec.parameters[1] as u32) {
+        let mut regs = Regs { gp: [reg(5), reg(4), reg(3), reg(2), reg(10), reg(6), reg(1), reg(0)], eip, eflags: reg(9) };
+        let mut code = [0u8; 15];
+        let mem = HostMemory;
+        if xbcl_xbox::GuestMemory::read(&mem, eip, &mut code) {
+            let done = {
+                let mut hw = rt().peripherals.lock().unwrap_or_else(|e| e.into_inner());
+                emulate(&code, &mut regs, rec.parameters[1] as u32, &mut *hw).is_ok()
+            };
+            if done {
+                rt().last_periph_eip.store(eip, Ordering::Relaxed);
+                let out = ctx as *mut u32;
+                for (slot, v) in [(5, regs.gp[0]), (4, regs.gp[1]), (3, regs.gp[2]), (2, regs.gp[3]), (0, regs.gp[7]), (1, regs.gp[6]), (7, regs.eip), (9, regs.eflags)] {
+                    out.add(CTX_EDI + slot).write(v);
+                }
+                to_xbox();
+                return -1;
+            }
+        }
+    }
     if rec.code == 0xC000_0096 {
         let mut regs = Regs { gp: [reg(5), reg(4), reg(3), reg(2), reg(10), reg(6), reg(1), reg(0)], eip, eflags: reg(9) };
         let mut code = [0u8; 15];
@@ -572,6 +722,18 @@ unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
         match result {
             Ok(()) => {
                 rt().last_gpu_eip.store(eip, Ordering::Relaxed);
+                if rt().gpu_sample_counter.fetch_add(1, Ordering::Relaxed) % 4096 == 0 {
+                    let mem = HostMemory;
+                    let words: Vec<u32> = (0..24).filter_map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4))).collect();
+                    *rt().gpu_sample.lock().unwrap_or_else(|e| e.into_inner()) = words;
+                }
+                if rec.parameters[0] == 1 {
+                    // A write may have been the game kicking its command buffer.
+                    let pb = rt().shared.with(|k, _| k.pushbuffer_guess);
+                    if pb != 0 {
+                        rt().gpu.lock().unwrap_or_else(|e| e.into_inner()).execute(&HostMemory, pb);
+                    }
+                }
                 let out = ctx as *mut u32;
                 for (slot, v) in [(5, regs.gp[0]), (4, regs.gp[1]), (3, regs.gp[2]), (2, regs.gp[3]), (10, regs.gp[4]), (6, regs.gp[5]), (1, regs.gp[6]), (0, regs.gp[7]), (7, regs.eip), (9, regs.eflags)] {
                     out.add(CTX_EDI + slot).write(v);
@@ -602,11 +764,30 @@ unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
     let mut mem = HostMemory;
     let have = xbcl_xbox::GuestMemory::read(&mem, eip, &mut code);
     let _ = &mut mem;
+    let tebp = teb();
+    let (stack_base, stack_limit, stack_dealloc) = (((tebp + 4) as *const u32).read(), ((tebp + 8) as *const u32).read(), ((tebp + 0xE0C) as *const u32).read());
+    // Look through the next few KB of stack for return addresses into this program, as RVAs
+    // (a poor man's backtrace: which of our functions is calling which).
+    let mut module = 0isize;
+    GetModuleHandleExA(0x6, eip as usize as *const u8, &mut module);
+    let mut chain = Vec::new();
+    if module != 0 {
+        let mut at = esp;
+        while chain.len() < 24 && at < esp.saturating_add(0x4000) {
+            if let Some(v) = xbcl_xbox::GuestMemory::read_u32(&mem, at) {
+                if (v as isize) > module && (v as isize) < module + 0x200000 && chain.last() != Some(&(v - module as u32)) {
+                    chain.push(v - module as u32);
+                }
+            }
+            at += 4;
+        }
+    }
+    let stack_extra = format!("  return addresses (RVA) found on the stack: {chain:#x?}\n  thread stack: base {stack_base:#x}, committed down to {stack_limit:#x}, reserved down to {stack_dealloc:#x}");
     let stack: Vec<String> = (0..12).map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4)).map_or("?".into(), |v| format!("{v:#x}"))).collect();
     let bytes = if have { code.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ") } else { "?".into() };
     rt().stop(Stop::Crashed(format!(
-        "game code crashed: {what}{gpu_note}\n  at eip={eip:#010x}  bytes: {bytes}\n  eax={eax:#x} ebx={ebx:#x} ecx={ecx:#x} edx={edx:#x} esi={esi:#x} edi={edi:#x} ebp={ebp:#x} esp={esp:#x}\n  stack: {}"
-    , stack.join(" "))));
+        "game code crashed: {what}{gpu_note}\n  eip is in {}\n  esp is in {}\n  at eip={eip:#010x}  bytes: {bytes}\n  eax={eax:#x} ebx={ebx:#x} ecx={ecx:#x} edx={edx:#x} esi={esi:#x} edi={edi:#x} ebp={ebp:#x} esp={esp:#x}\n  stack: {}\n{}"
+    , rt().where_is(eip), rt().where_is(esp), stack.join(" "), stack_extra)));
     park_forever()
 }
 
@@ -614,6 +795,31 @@ pub(crate) fn install_crash_handler() {
     // SAFETY: registers a handler for this process's lifetime.
     unsafe {
         AddVectoredExceptionHandler(1, on_exception);
+    }
+}
+
+/// Touches every page of this thread's stack so Windows has committed them all.
+///
+/// Windows grows a stack on demand: touching the guard page makes the kernel
+/// commit one more. It decides what counts as "inside the stack" from the
+/// thread block's stack-base field, which game code borrows (see below), so a
+/// game that runs deep would get a bogus stack overflow. Doing the growing up
+/// front, while the thread block is still intact, avoids that.
+fn precommit_stack() {
+    let teb = teb();
+    // SAFETY: reads this thread's own TEB (+0xE0C is DeallocationStack, the
+    // lowest address of the reservation) and touches stack pages below the
+    // current stack pointer, which nothing is using.
+    unsafe {
+        let lowest = ((teb + 0xE0C) as *const usize).read();
+        let here = &lowest as *const usize as usize;
+        let mut page = (here & !0xFFF).saturating_sub(0x1000);
+        // Stop short of the very bottom: the last few pages are the guard
+        // zone Windows keeps for handling a real overflow.
+        while page > lowest + 0x20000 {
+            (page as *mut u8).write_volatile(0);
+            page -= 0x1000;
+        }
     }
 }
 
@@ -634,6 +840,9 @@ pub(crate) fn install_crash_handler() {
 //   fs:[0x20]  processor block pointer (Windows: process id)
 //   fs:[0x24]  IRQL in the low byte (Windows: thread id)
 //   fs:[0x28]  current thread (Windows: RPC handle)
+//   fs:[0x58]  "a deferred call is running" flag inside the processor block (Windows: a
+//              Win32 reserved slot). DirectSound checks it before allocating memory
+//              and refuses if it is non-zero, so it has to read 0.
 //
 // Any time Rust code runs (every kernel call, and when a thread starts or
 // ends) the original Windows values go back, and the game's come back as the
@@ -648,9 +857,9 @@ pub(crate) fn install_crash_handler() {
 // Exact offsets come from watching real code, so treat them as "works for
 // what we have seen" and extend as more turns up.
 
-const SLOTS: [usize; 5] = [0x04, 0x1C, 0x20, 0x24, 0x28];
+const SLOTS: [usize; 6] = [0x04, 0x1C, 0x20, 0x24, 0x28, 0x58];
 
-type View = [u32; 5];
+type View = [u32; 6];
 
 thread_local! {
     /// (the Xbox view, the Windows originals) for this thread, once installed.
@@ -723,7 +932,7 @@ fn create_thread_block(requested_tls: u32) -> Result<View, String> {
     mem.write_u32(tls_table, tls);
     mem.write_u32(tls_table - 20, tls);
     mem.write_u32(block + 0x28, thread_object);
-    Ok([tls_table, 0, block + 0x28, 0, thread_object])
+    Ok([tls_table, 0, block + 0x28, 0, thread_object, 0])
 }
 
 /// Lets the GPU model answer the instruction emulator's reads and writes.
@@ -742,5 +951,23 @@ impl Device for xbcl_xbox::ports::Ports {
     }
     fn write(&mut self, port: u32, size: u8, value: u32) {
         xbcl_xbox::ports::Ports::write(self, port as u16, size, value)
+    }
+}
+
+/// A device that ignores everything, for the decoder warm-up.
+struct NullDevice;
+impl Device for NullDevice {
+    fn read(&mut self, _: u32, _: u8) -> u32 {
+        0
+    }
+    fn write(&mut self, _: u32, _: u8, _: u32) {}
+}
+
+impl Device for xbcl_xbox::peripherals::Peripherals {
+    fn read(&mut self, addr: u32, size: u8) -> u32 {
+        xbcl_xbox::peripherals::Peripherals::read(self, addr, size)
+    }
+    fn write(&mut self, addr: u32, size: u8, value: u32) {
+        xbcl_xbox::peripherals::Peripherals::write(self, addr, size, value)
     }
 }
