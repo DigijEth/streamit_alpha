@@ -14,6 +14,8 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        // Not in the usage text on purpose. If you know, you know.
+        Some("xyzzy") => println!("A hollow voice says \"Plugh.\""),
         _ => {
             eprintln!("usage: xbcl inspect <game file or folder>");
             std::process::exit(2);

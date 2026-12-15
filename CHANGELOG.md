@@ -53,6 +53,18 @@ This repository builds two apps, and each entry says which one it affects:
   imports read correctly, and every import is a real kernel export (an
   opt-in test: set `XBCL_TEST_XBE` to any `.xbe`). XBCL implements 12 of that
   program's 95 kernel imports; the rest, plus graphics, are the work list.
+- **Server:** `xbcl-xbox` gains the file functions, bringing it to 26 kernel
+  functions: `NtCreateFile`/`NtOpenFile` (all six dispositions, directories,
+  a drive-root open), `NtReadFile`/`NtWriteFile` (file pointer, explicit
+  offsets, append), `NtQueryInformationFile`/`NtSetInformationFile`,
+  `NtQueryFullAttributesFile`, `NtFlushBuffersFile` and the symbolic-link
+  functions. A new name space (`\??\D:` to `\Device\CdRom0` to drive D:)
+  resolves paths. Writing to a file on the disc copies it to an overlay first,
+  so the game folder is never changed. XBCL now implements 23 of the real
+  homebrew program's 95 kernel imports. 32 tests, also run as 32-bit programs.
+- **Server:** two small easter eggs, both harmless: a game that `DbgPrint`s
+  "xyzzy" gets "Nothing happens." in the debug log, and `xbcl xyzzy` answers
+  like the old cave.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

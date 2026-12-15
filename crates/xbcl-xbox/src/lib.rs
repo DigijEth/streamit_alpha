@@ -10,15 +10,19 @@
 //! - [`memory`]: [`GuestMemory`], how the kernel layer reaches the game's
 //!   address space.
 //! - [`heap`]: the allocator behind the kernel's memory functions.
+//! - [`namespace`]: how names like `\??\D:` resolve to devices and drives.
+//! - [`files`]: the file and symbolic-link functions of the kernel.
 //! - [`kernel`]: the kernel functions themselves, added a few at a time; the
 //!   rest are reported by name when a game calls them.
 //!
 //! The runner that loads a game and calls into this is not written yet.
 
 pub mod exports;
+pub mod files;
 pub mod heap;
 pub mod kernel;
 pub mod memory;
+pub mod namespace;
 
 pub use kernel::{Kernel, Outcome};
 pub use memory::{FlatMemory, GuestMemory};

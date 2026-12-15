@@ -10388,6 +10388,7 @@ dependencies = [
 name = "xbcl-xbox"
 version = "0.6.0"
 dependencies = [
+ "tempfile",
  "xbcl-common",
 ]
 

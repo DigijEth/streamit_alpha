@@ -22,6 +22,16 @@ pub trait GuestMemory {
         self.read(addr, &mut b).then(|| u32::from_le_bytes(b))
     }
 
+    /// Xbox "LARGE_INTEGER"s (file offsets and sizes) are 64-bit, little-endian.
+    fn read_u64(&self, addr: u32) -> Option<u64> {
+        let mut b = [0u8; 8];
+        self.read(addr, &mut b).then(|| u64::from_le_bytes(b))
+    }
+
+    fn write_u64(&mut self, addr: u32, value: u64) -> bool {
+        self.write(addr, &value.to_le_bytes())
+    }
+
     fn write_u16(&mut self, addr: u32, value: u16) -> bool {
         self.write(addr, &value.to_le_bytes())
     }
@@ -99,6 +109,9 @@ mod tests {
         assert!(m.write_u32(0x1004, 0xDEAD_BEEF));
         assert_eq!(m.read_u32(0x1004), Some(0xDEAD_BEEF));
         assert_eq!(m.read_u16(0x1004), Some(0xBEEF), "little-endian, like the Xbox");
+        assert!(m.write_u64(0x1008, 0x0102_0304_0506_0708));
+        assert_eq!(m.read_u64(0x1008), Some(0x0102_0304_0506_0708));
+        assert_eq!(m.read_u32(0x1008), Some(0x0506_0708), "low half first");
         assert!(m.write_u16(0x100E, 1));
         assert!(!m.write_u32(0x100E, 1), "runs off the end");
         assert_eq!(m.read_u32(0xFFC), None, "below the base");

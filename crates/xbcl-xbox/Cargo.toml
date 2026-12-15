@@ -6,3 +6,6 @@ description = "XBCL core for the original Xbox: kernel export table, guest memor
 
 [dependencies]
 xbcl-common = { path = "../xbcl-common" }
+
+[dev-dependencies]
+tempfile = "3"

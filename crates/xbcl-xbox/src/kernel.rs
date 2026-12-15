@@ -15,15 +15,29 @@
 use std::time::{Duration, Instant};
 
 use xbcl_common::handles::{Handle, HandleTable};
+use xbcl_common::vfs::Vfs;
 
 use crate::exports::{self, Abi};
 use crate::heap::GuestHeap;
 use crate::memory::GuestMemory;
+use crate::namespace::Namespace;
 
 pub const STATUS_SUCCESS: u32 = 0x0000_0000;
 pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
 pub const STATUS_NO_MEMORY: u32 = 0xC000_0017;
+// The file functions need a few more. Values are the standard NT ones;
+// the three marked (*) are not in nxdk's short list but are universal.
+pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003; // (*)
+pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004; // (*)
+pub const STATUS_END_OF_FILE: u32 = 0xC000_0011;
+pub const STATUS_ACCESS_DENIED: u32 = 0xC000_0022;
+pub const STATUS_BUFFER_TOO_SMALL: u32 = 0xC000_0023;
+pub const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC000_0034;
+pub const STATUS_OBJECT_NAME_COLLISION: u32 = 0xC000_0035;
+pub const STATUS_OBJECT_PATH_NOT_FOUND: u32 = 0xC000_003A;
+pub const STATUS_FILE_IS_A_DIRECTORY: u32 = 0xC000_00BA;
+pub const STATUS_NOT_A_DIRECTORY: u32 = 0xC000_0103; // (*)
 
 /// Ticks per second of the performance counter. **Assumed** to be the Xbox
 /// CPU's 733.333 MHz time-stamp rate; unconfirmed against a real console.
@@ -37,6 +51,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "ExFreePool",
     "ExQueryPoolBlockSize",
     "HalReturnToFirmware",
+    "IoCreateSymbolicLink",
     "KeQueryPerformanceCounter",
     "KeQueryPerformanceFrequency",
     "MmAllocateContiguousMemory",
@@ -44,7 +59,17 @@ pub const IMPLEMENTED: &[&str] = &[
     "NtClearEvent",
     "NtClose",
     "NtCreateEvent",
+    "NtCreateFile",
+    "NtFlushBuffersFile",
+    "NtOpenFile",
+    "NtOpenSymbolicLinkObject",
+    "NtQueryFullAttributesFile",
+    "NtQueryInformationFile",
+    "NtQuerySymbolicLinkObject",
+    "NtReadFile",
     "NtSetEvent",
+    "NtSetInformationFile",
+    "NtWriteFile",
     "RtlInitAnsiString",
 ];
 
@@ -86,6 +111,10 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Object {
     Event { signaled: bool, synchronization: bool },
+    /// An open file or directory; see [`crate::files`].
+    File(crate::files::OpenFile),
+    /// A symbolic link the game opened, remembered by what it points at.
+    SymbolicLink { target: String },
 }
 
 /// Time source; tests can pin it.
@@ -109,6 +138,11 @@ pub struct Kernel {
     /// Page-aligned memory for `MmAllocateContiguousMemory`.
     pub contiguous: GuestHeap,
     pub handles: HandleTable<Object>,
+    /// The game's file system: drive letters to folders on this PC, with writes
+    /// going to an overlay. Empty until the runner mounts the game.
+    pub vfs: Vfs,
+    /// Symbolic links and devices: how `\??\D:\x` becomes `D:\x`.
+    pub namespace: Namespace,
     /// Text the game sent to `DbgPrint` (the format string only; variable
     /// arguments are not formatted).
     pub debug_output: Vec<String>,
@@ -121,6 +155,8 @@ impl Kernel {
             pool: GuestHeap::new(pool.0, pool.1),
             contiguous: GuestHeap::new(contiguous.0, contiguous.1),
             handles: HandleTable::new(),
+            vfs: Vfs::new(),
+            namespace: Namespace::new(),
             debug_output: Vec::new(),
             clock: Clock { start: Instant::now(), fixed: None },
         }
@@ -160,6 +196,21 @@ impl Kernel {
             "NtCreateEvent" => self.nt_create_event(mem, a(0), a(2), a(3)),
             "NtSetEvent" => self.nt_set_event(mem, a(0), a(1), true),
             "NtClearEvent" => self.nt_set_event(mem, a(0), 0, false),
+            // Files. NtCreateFile's arguments are: handle out, access, object
+            // attributes, status block, allocation size, file attributes, share
+            // mode, disposition, options; hence a(7) and a(8) below.
+            "NtCreateFile" => Outcome::Return(self.nt_create_file(mem, a(0), a(1), a(2), a(3), a(7), a(8))),
+            // NtOpenFile is NtCreateFile that only ever opens (disposition 1).
+            "NtOpenFile" => Outcome::Return(self.nt_create_file(mem, a(0), a(1), a(2), a(3), 1, a(5))),
+            "NtReadFile" => Outcome::Return(self.nt_read_file(mem, a(0), a(4), a(5), a(6), a(7))),
+            "NtWriteFile" => Outcome::Return(self.nt_write_file(mem, a(0), a(4), a(5), a(6), a(7))),
+            "NtFlushBuffersFile" => Outcome::Return(self.nt_flush_buffers_file(mem, a(0), a(1))),
+            "NtQueryInformationFile" => Outcome::Return(self.nt_query_information_file(mem, a(0), a(1), a(2), a(3), a(4))),
+            "NtSetInformationFile" => Outcome::Return(self.nt_set_information_file(mem, a(0), a(1), a(2), a(3), a(4))),
+            "NtQueryFullAttributesFile" => Outcome::Return(self.nt_query_full_attributes_file(mem, a(0), a(1))),
+            "IoCreateSymbolicLink" => Outcome::Return(self.io_create_symbolic_link(mem, a(0), a(1))),
+            "NtOpenSymbolicLinkObject" => Outcome::Return(self.nt_open_symbolic_link_object(mem, a(0), a(1))),
+            "NtQuerySymbolicLinkObject" => Outcome::Return(self.nt_query_symbolic_link_object(mem, a(0), a(1), a(2))),
             "NtClose" => Outcome::Return(match self.handles.close(a(0)) {
                 Ok(_) => STATUS_SUCCESS,
                 Err(_) => STATUS_INVALID_HANDLE,
@@ -177,7 +228,14 @@ impl Kernel {
                     .read_cstr(a(0), 1024)
                     .map(|b| String::from_utf8_lossy(&b).into_owned())
                     .unwrap_or_else(|| "<unreadable format string>".to_string());
+                // Easter egg: an old adventure-game habit. Print "xyzzy" and the
+                // kernel answers the way the cave always did. Harmless, and it only
+                // ever adds a line to the debug log.
+                let magic = text == "xyzzy";
                 self.debug_output.push(text);
+                if magic {
+                    self.debug_output.push("Nothing happens.".to_string());
+                }
                 Outcome::Return(0)
             }
             _ => Outcome::Unimplemented(export.name),
@@ -353,6 +411,14 @@ mod tests {
         kernel.call(&mut mem, ord("NtCreateEvent"), &[0x30100, 0, 1, 1]);
         let handle = mem.read_u32(0x30100).unwrap();
         assert!(matches!(kernel.handles.get(handle), Ok(Object::Event { signaled: true, synchronization: true })));
+    }
+
+    #[test]
+    fn the_kernel_has_read_its_adventure_games() {
+        let (mut kernel, mut mem) = setup();
+        mem.write(0x30000, b"xyzzy\0").then_some(()).unwrap();
+        kernel.call(&mut mem, ord("DbgPrint"), &[0x30000]);
+        assert_eq!(kernel.debug_output, vec!["xyzzy".to_string(), "Nothing happens.".to_string()]);
     }
 
     #[test]
