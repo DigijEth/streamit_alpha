@@ -69,7 +69,7 @@ pub const SET_DEPTH_FUNC: u32 = 0x354;
 pub const SET_DEPTH_MASK: u32 = 0x35C;
 pub const SET_TEXTURE_OFFSET: u32 = 0x1B00;
 pub const SET_TEXTURE_FORMAT: u32 = 0x1B04;
-pub const SET_TEXTURE_CONTROL1: u32 = 0x1B0C;
+pub const SET_TEXTURE_CONTROL1: u32 = 0x1B10; // (0x1B0C is control 0)
 pub const SET_TEXTURE_IMAGE_RECT: u32 = 0x1B1C;
 pub const SET_CONTEXT_DMA_VERTEX_B: u32 = 0x1A0;
 /// Where the next semaphore write goes, and the method that performs it: the chip stores

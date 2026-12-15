@@ -843,7 +843,12 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let words = gpu.pramin_words(((ramht >> 12) & 0x1F) << 12, 24);
                 let _ = writeln!(out, "  instance memory {inst:#x}, RAMHT register {ramht:#x}, table words: {}", words.join(" "));
             }
+            let _ = writeln!(out, "  image blits: {}", gpu.blits);
             let _ = writeln!(out, "  copy-engine copies: {}", gpu.copies);
+            let _ = writeln!(out, "  display start addresses written: {:x?}", gpu.display_starts);
+            let mut by_class: Vec<_> = gpu.class_methods.iter().filter(|((c, _), _)| *c != 0x97).collect();
+            by_class.sort();
+            let _ = writeln!(out, "  non-3D engine methods (class, method): {}", by_class.iter().map(|((c, m), n)| format!("{c:#x}:{m:#x} x{n}")).collect::<Vec<_>>().join(", "));
             let _ = writeln!(out, "  triangles drawn {}, skipped {} (behind camera {}, degenerate {}, off-screen {})", gpu.kelvin.triangles_drawn, gpu.kelvin.triangles_skipped, gpu.kelvin.skipped_behind, gpu.kelvin.skipped_degenerate, gpu.kelvin.skipped_offscreen);
             if !gpu.kelvin.methods_before_first_draw.is_empty() {
                 let _ = writeln!(out, "  methods before the first draw: {}", gpu.kelvin.methods_before_first_draw.iter().map(|(m, d)| format!("{m:x}={d:x}")).collect::<Vec<_>>().join(" "));

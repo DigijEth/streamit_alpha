@@ -14,6 +14,15 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the GPU model follows the published register and method map
+  more closely: the texture pitch register is now the right one
+  (`SET_TEXTURE_CONTROL1`, 0x1B10), the 2D surface and image-blit engines
+  (classes 0x62 and 0x9F, which games use to put a finished picture on the
+  screen) are built, the display-start writes, class bindings and per-engine
+  method counts are shown in reports, and subchannel 0 is always the 3D
+  engine. The dashboard still shows black: it never uses the blit engine, and
+  at the end of a 12-second run it is looking for audio files that are not in
+  the folder provided (`Y:\Audio\...`).
 - **Server:** graphics groundwork found by decoding the dashboard's own vertex
   programs (a readable disassembly now shows in reports): register 12 of a
   vertex program is the output position (read back to finish the viewport

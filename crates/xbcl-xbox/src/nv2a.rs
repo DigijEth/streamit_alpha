@@ -97,6 +97,12 @@ pub struct Nv2a {
     pub kick_count: u64,
     /// Copies performed by the copy engine.
     pub copies: u64,
+    /// Image blits performed.
+    pub blits: u64,
+    /// Distinct values written to the display start-address register, in order of first appearance.
+    pub display_starts: Vec<u32>,
+    /// How often each (engine class, method) was called, for every class: shows which engines a game uses.
+    pub class_methods: HashMap<(u32, u32), u64>,
     /// The last PUT value written to each channel (index = channel).
     pub last_put: [u32; 32],
     /// The first commands executed, as (channel, method, data), for the report.
@@ -112,6 +118,10 @@ pub struct Nv2a {
     channel_started: [bool; 32],
     /// State of the memory-to-memory copy engine (class 0x39, normally on subchannel 1).
     m2mf: [u32; 8],
+    /// The 2D surface object (class 0x62: where blits read and write) and the image-blit object
+    /// (class 0x9F: control points and size).
+    surf2d: Surface2d,
+    blit: [u32; 4],
     /// The class of the object bound to each subchannel of each channel is looked up when it is bound.
     subchannel_class: [[u32; 8]; 32],
     /// The 3D engine.
@@ -129,7 +139,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, copies: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -198,6 +208,9 @@ impl Nv2a {
             2 => 0xFFFF,
             _ => 0xFFFF_FFFF,
         } << shift;
+        if aligned == 0x0060_0800 && !self.display_starts.contains(&value) && self.display_starts.len() < 16 {
+            self.display_starts.push(value);
+        }
         let old = self.regs.get(&aligned).copied().unwrap_or(0);
         if is_write_one_to_clear(aligned) {
             // Interrupt-status registers: writing a 1 acknowledges (clears) that bit;
@@ -345,6 +358,35 @@ impl Nv2a {
         0
     }
 
+    /// The image-blit engine (class 0x9F): copies a rectangle between the surfaces named in the 2D
+    /// surface object. Methods: operation 0x2FC (3 = plain copy), source control point 0x300 and
+    /// destination control point 0x304 (x | y << 16), size 0x308 (width | height << 16); writing the
+    /// size starts the copy. This is how games put a finished picture on the screen.
+    fn image_blit(&mut self, mem: &mut dyn crate::memory::GuestMemory, method: u32, data: u32) {
+        match method {
+            0x2FC => self.blit[0] = data,
+            0x300 => self.blit[1] = data,
+            0x304 => self.blit[2] = data,
+            0x308 => {
+                self.blit[3] = data;
+                let s = &self.surf2d;
+                let bpp = s.bytes_per_pixel();
+                let (sx, sy, dx, dy) = (self.blit[1] & 0xFFFF, self.blit[1] >> 16, self.blit[2] & 0xFFFF, self.blit[2] >> 16);
+                let (w, h) = (data & 0xFFFF, data >> 16);
+                let mut row = vec![0u8; (w * bpp) as usize];
+                for y in 0..h.min(4096) {
+                    let from = 0x8000_0000u32.wrapping_add(s.src_offset).wrapping_add((sy + y) * s.src_pitch()).wrapping_add(sx * bpp);
+                    let to = 0x8000_0000u32.wrapping_add(s.dst_offset).wrapping_add((dy + y) * s.dst_pitch()).wrapping_add(dx * bpp);
+                    if mem.read(from, &mut row) {
+                        mem.write(to, &row);
+                    }
+                }
+                self.blits += 1;
+            }
+            _ => {}
+        }
+    }
+
     /// The memory-to-memory copy engine: games use it to move pictures (the back buffer to the front
     /// buffer, textures into place). Registers: source offset 0x30C, destination offset 0x310, source
     /// and destination pitch 0x314/0x318, bytes per line 0x31C, number of lines 0x320, format 0x324;
@@ -406,11 +448,17 @@ impl Nv2a {
             let class = self.class_of(data);
             self.subchannel_class[(channel as usize) & 31][(subchannel as usize) & 7] = class;
         }
-        match self.subchannel_class[(channel as usize) & 31][(subchannel as usize) & 7] {
-            0x39 => self.copy_engine(mem, method, data),
-            0x97 if method >= 0x100 => self.kelvin.method(mem, method, data),
-            0 if subchannel == 0 && method >= 0x100 => self.kelvin.method(mem, method, data),
-            _ => {}
+        *self.class_methods.entry((class, method)).or_insert(0) += 1;
+        // Subchannel 0 is always the 3D engine in the streams seen; other subchannels are routed by
+        // the class of the object bound to them.
+        if (subchannel == 0 || class == 0x97) && method >= 0x100 {
+            self.kelvin.method(mem, method, data);
+        } else if class == 0x39 {
+            self.copy_engine(mem, method, data);
+        } else if class == 0x62 {
+            self.surf2d.set(method, data);
+        } else if class == 0x9F {
+            self.image_blit(mem, method, data);
         }
     }
 
@@ -595,5 +643,39 @@ mod tests {
         gpu.read(MMIO_BASE + 4, 4);
         assert_eq!(gpu.accesses, 2);
         assert_eq!(gpu.trace[0], Access { offset: 4, size: 4, value: 7, write: true });
+    }
+}
+
+/// The 2D surface object (class 0x62): the source and destination of blits.
+#[derive(Debug, Default, Clone, Copy)]
+struct Surface2d {
+    color_format: u32,
+    pitch: u32,
+    src_offset: u32,
+    dst_offset: u32,
+}
+
+impl Surface2d {
+    fn set(&mut self, method: u32, data: u32) {
+        match method {
+            0x300 => self.color_format = data,
+            0x304 => self.pitch = data, // source pitch in the low half, destination pitch in the high half
+            0x308 => self.src_offset = data,
+            0x30C => self.dst_offset = data,
+            _ => {}
+        }
+    }
+    fn src_pitch(&self) -> u32 {
+        self.pitch & 0xFFFF
+    }
+    fn dst_pitch(&self) -> u32 {
+        self.pitch >> 16
+    }
+    fn bytes_per_pixel(&self) -> u32 {
+        match self.color_format {
+            1 => 1,
+            4 | 5 => 2, // R5G6B5 (and X1R5G5B5)
+            _ => 4,
+        }
     }
 }
