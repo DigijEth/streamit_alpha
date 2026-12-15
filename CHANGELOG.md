@@ -16,6 +16,11 @@
   vertices and a triangle can straddle two. With that, the homebrew's splash
   screen renders correctly: a yellow textured Pac-Man with its mouth open,
   above the credits text. Lighting, blending and the pixel combiners remain.
+- **Server:** the 3D engine gains alpha test, blending (the usual source and
+  destination factors), block-compressed textures (DXT1, DXT3, DXT5, with
+  tests) and a faster path for the GPU model's per-pixel memory access (a
+  cache of the last checked memory region). In a release build the homebrew's
+  render loop now runs at well over 60 frames per second.
 
 All notable changes to StreamIt are recorded here. Every change gets an
 entry under **Unreleased** as it is made; when a release is cut, that section

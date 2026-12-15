@@ -54,6 +54,13 @@ pub const SET_CONTEXT_DMA_VERTEX_A: u32 = 0x19C;
 /// position straight to window coordinates before the divide by w.
 pub const SET_COMPOSITE_MATRIX: u32 = 0x680;
 pub const SET_TRANSFORM_EXECUTION_MODE: u32 = 0x1E94;
+/// Alpha test (reject pixels by their alpha) and blending (mix with what is already there).
+pub const SET_ALPHA_TEST_ENABLE: u32 = 0x300;
+pub const SET_BLEND_ENABLE: u32 = 0x304;
+pub const SET_ALPHA_FUNC: u32 = 0x33C;
+pub const SET_ALPHA_REF: u32 = 0x340;
+pub const SET_BLEND_FUNC_SFACTOR: u32 = 0x344;
+pub const SET_BLEND_FUNC_DFACTOR: u32 = 0x348;
 pub const SET_DEPTH_TEST_ENABLE: u32 = 0x30C;
 pub const SET_DEPTH_FUNC: u32 = 0x354;
 pub const SET_DEPTH_MASK: u32 = 0x35C;
@@ -127,6 +134,12 @@ pub struct Kelvin {
     /// Vertex data arrays: where each lives (offset, with bit 31 choosing window B) and its layout.
     array_offset: [u32; 16],
     array_format: [u32; 16],
+    alpha_test: bool,
+    blend: bool,
+    alpha_func: u32,
+    alpha_ref: u32,
+    blend_src: u32,
+    blend_dst: u32,
     depth_test: bool,
     depth_func: u32,
     depth_write: bool,
@@ -240,6 +253,12 @@ impl Kelvin {
             }
             SET_TRANSFORM_EXECUTION_MODE => self.exec_mode = data,
             SET_DEPTH_TEST_ENABLE => self.depth_test = data != 0,
+            SET_ALPHA_TEST_ENABLE => self.alpha_test = data != 0,
+            SET_BLEND_ENABLE => self.blend = data != 0,
+            SET_ALPHA_FUNC => self.alpha_func = data,
+            SET_ALPHA_REF => self.alpha_ref = data,
+            SET_BLEND_FUNC_SFACTOR => self.blend_src = data,
+            SET_BLEND_FUNC_DFACTOR => self.blend_dst = data,
             SET_DEPTH_FUNC => self.depth_func = data,
             SET_DEPTH_MASK => self.depth_write = data != 0,
             SET_TEXTURE_OFFSET => self.texture_offset = data,
@@ -339,6 +358,16 @@ impl Kelvin {
         let (width, height, swizzled) = match colour {
             0x00 | 0x02..=0x07 | 0x0B | 0x19 => (1u32 << log_u, 1u32 << log_v, true),
             0x10 | 0x11 | 0x12 | 0x1E => (self.texture_rect >> 16, self.texture_rect & 0xFFFF, false),
+            // Block-compressed: 4x4 texel blocks, laid out row by row (not swizzled).
+            0x0C | 0x0E | 0x0F => {
+                let (w, h) = (1u32 << log_u, 1u32 << log_v);
+                let (x, y) = (((u * w as f32).floor() as i64).rem_euclid(i64::from(w)) as u32, ((v * h as f32).floor() as i64).rem_euclid(i64::from(h)) as u32);
+                let block_bytes = if colour == 0x0C { 8 } else { 16 };
+                let at = RAM_WINDOW.wrapping_add(self.texture_dma_base).wrapping_add(self.texture_offset).wrapping_add(((y / 4) * (w / 4).max(1) + x / 4) * block_bytes);
+                let mut block = [0u8; 16];
+                mem.read(at, &mut block[..block_bytes as usize]);
+                return Some(decode_block_texel(colour, &block, x % 4, y % 4));
+            }
             _ => return None,
         };
         if width == 0 || height == 0 || self.texture_offset == 0 {
@@ -493,10 +522,52 @@ impl Kelvin {
                         rgba[c] *= t[c];
                     }
                 }
+                if self.alpha_test {
+                    let a = to8_alpha(rgba[3]);
+                    let r = self.alpha_ref & 0xFF;
+                    let pass = match self.alpha_func {
+                        0x200 => false,
+                        0x201 => a < r,
+                        0x202 => a == r,
+                        0x203 => a <= r,
+                        0x204 => a > r,
+                        0x205 => a != r,
+                        0x206 => a >= r,
+                        _ => true,
+                    };
+                    if !pass {
+                        continue;
+                    }
+                }
                 let to8 = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
                 let argb = (to8(rgba[3]) << 24) | (to8(rgba[0]) << 16) | (to8(rgba[1]) << 8) | to8(rgba[2]);
+                let at = base.wrapping_add(y as u32 * self.pitch + x as u32 * bpp);
+                let argb = if self.blend {
+                    let mut old = [0u8; 4];
+                    mem.read(at, &mut old[..bpp as usize]);
+                    let dst = decode_pixel(format, &old).map(|c| f32::from(c) / 255.0);
+                    let factor = |f: u32, src: [f32; 4], dst: [f32; 4]| -> [f32; 4] {
+                        match f {
+                            0 => [0.0; 4],
+                            0x300 => [src[0], src[1], src[2], src[3]],
+                            0x301 => src.map(|c| 1.0 - c),
+                            0x302 => [src[3]; 4],
+                            0x303 => [1.0 - src[3]; 4],
+                            0x304 => [dst[3]; 4],
+                            0x305 => [1.0 - dst[3]; 4],
+                            0x306 => dst,
+                            0x307 => dst.map(|c| 1.0 - c),
+                            _ => [1.0; 4],
+                        }
+                    };
+                    let (s, d) = (factor(self.blend_src, rgba, dst), factor(self.blend_dst, rgba, dst));
+                    let mix: Vec<f32> = (0..4).map(|c| rgba[c] * s[c] + dst[c] * d[c]).collect();
+                    (to8(mix[3]) << 24) | (to8(mix[0]) << 16) | (to8(mix[1]) << 8) | to8(mix[2])
+                } else {
+                    argb
+                };
                 let pixel = encode_pixel(format, argb);
-                mem.write(base.wrapping_add(y as u32 * self.pitch + x as u32 * bpp), &pixel[..bpp as usize]);
+                mem.write(at, &pixel[..bpp as usize]);
             }
         }
     }
@@ -562,6 +633,51 @@ impl Kelvin {
     }
 }
 
+/// One texel of a DXT1 (0x0C), DXT3 (0x0E) or DXT5 (0x0F) block, as RGBA floats.
+fn decode_block_texel(kind: u32, block: &[u8; 16], x: u32, y: u32) -> [f32; 4] {
+    let (colour_at, alpha) = if kind == 0x0C { (0, None) } else { (8, Some(&block[..8])) };
+    let c0 = u16::from_le_bytes([block[colour_at], block[colour_at + 1]]);
+    let c1 = u16::from_le_bytes([block[colour_at + 2], block[colour_at + 3]]);
+    let expand = |c: u16| {
+        let (r, g, b) = (u32::from((c >> 11) & 31), u32::from((c >> 5) & 63), u32::from(c & 31));
+        [((r << 3) | (r >> 2)) as f32, ((g << 2) | (g >> 4)) as f32, ((b << 3) | (b >> 2)) as f32]
+    };
+    let (p0, p1) = (expand(c0), expand(c1));
+    let bits = u32::from_le_bytes([block[colour_at + 4], block[colour_at + 5], block[colour_at + 6], block[colour_at + 7]]);
+    let code = (bits >> (2 * (y * 4 + x))) & 3;
+    let mix = |a: f32, b: f32, wa: f32, wb: f32| (a * wa + b * wb) / (wa + wb);
+    let mut a_out = 255.0;
+    let rgb: [f32; 3] = match (code, c0 > c1 || kind != 0x0C) {
+        (0, _) => p0,
+        (1, _) => p1,
+        (2, true) => std::array::from_fn(|i| mix(p0[i], p1[i], 2.0, 1.0)),
+        (3, true) => std::array::from_fn(|i| mix(p0[i], p1[i], 1.0, 2.0)),
+        (2, false) => std::array::from_fn(|i| mix(p0[i], p1[i], 1.0, 1.0)),
+        _ => {
+            a_out = 0.0; // DXT1 with 1-bit alpha: this code is transparent black
+            [0.0; 3]
+        }
+    };
+    if let Some(a) = alpha {
+        if kind == 0x0E {
+            let nibble = (u64::from_le_bytes(a.try_into().unwrap()) >> (4 * (y * 4 + x))) & 0xF;
+            a_out = (nibble * 17) as f32;
+        } else {
+            let (a0, a1) = (f32::from(a[0]), f32::from(a[1]));
+            let idx = (u64::from_le_bytes([a[2], a[3], a[4], a[5], a[6], a[7], 0, 0]) >> (3 * (y * 4 + x))) & 7;
+            a_out = match idx {
+                0 => a0,
+                1 => a1,
+                i if a0 > a1 => ((8 - i) as f32 * a0 + (i - 1) as f32 * a1) / 7.0,
+                6 => 0.0,
+                7 => 255.0,
+                i => ((6 - i) as f32 * a0 + (i - 1) as f32 * a1) / 5.0,
+            };
+        }
+    }
+    [rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, a_out / 255.0]
+}
+
 /// Position of texel (x, y) in a swizzled texture: the bits of x and y are interleaved
 /// (x in the even bits, y in the odd bits) for as many bits as the *smaller* side has,
 /// and the remaining bits of the longer side are appended on top.
@@ -573,6 +689,10 @@ fn morton(x: u32, y: u32, width: u32, height: u32) -> u32 {
         index |= ((y >> b) & 1) << (2 * b + 1);
     }
     index | if width > height { (x >> bits) << (2 * bits) } else { (y >> bits) << (2 * bits) }
+}
+
+fn to8_alpha(a: f32) -> u32 {
+    (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u32
 }
 
 /// Packs an ARGB colour (as the clear-colour register holds it) into a surface pixel.
@@ -675,6 +795,20 @@ mod tests {
         assert_eq!(morton(2, 0, 4, 4), 4);
         // a wide texture: the extra high bits of x go on top
         assert_eq!(morton(4, 0, 8, 2), 8);
+    }
+
+    #[test]
+    fn dxt1_blocks_decode_their_corner_colours_and_blends() {
+        // c0 = pure red (565: 0xF800), c1 = pure blue (0x001F); indices 0,1,2,3 across the first row.
+        let mut block = [0u8; 16];
+        block[0..2].copy_from_slice(&0xF800u16.to_le_bytes());
+        block[2..4].copy_from_slice(&0x001Fu16.to_le_bytes());
+        block[4] = 0b11_10_01_00;
+        let t = |x| decode_block_texel(0x0C, &block, x, 0);
+        assert_eq!(t(0), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(t(1), [0.0, 0.0, 1.0, 1.0]);
+        assert!((t(2)[0] - 2.0 / 3.0).abs() < 0.01 && (t(2)[2] - 1.0 / 3.0).abs() < 0.01);
+        assert!((t(3)[0] - 1.0 / 3.0).abs() < 0.01);
     }
 
     #[test]

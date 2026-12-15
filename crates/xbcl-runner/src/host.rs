@@ -51,6 +51,15 @@ impl HostMemory {
         if len == 0 {
             return true;
         }
+        // Asking Windows about every access is slow (the GPU model reads and writes memory a
+        // pixel at a time), so remember the last region that checked out as fully readable
+        // and writable; nothing in this process ever un-maps such a region while a game runs.
+        thread_local! { static CACHE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
+        let end_addr = addr as u64 + len as u64;
+        let (lo, hi) = CACHE.with(std::cell::Cell::get);
+        if addr as u64 >= lo && end_addr <= hi {
+            return true;
+        }
         let end = addr as u64 + len as u64;
         let mut at = addr as u64;
         while at < end {
@@ -59,6 +68,9 @@ impl HostMemory {
             let got = unsafe { VirtualQuery(at as usize as *const u8, &mut info, std::mem::size_of::<MemoryBasicInformation>()) };
             if got == 0 || info.state != MEM_COMMIT || info.protect & GUARD != 0 || info.protect & READABLE == 0 || (write && info.protect & WRITABLE == 0) {
                 return false;
+            }
+            if info.protect & WRITABLE != 0 {
+                CACHE.with(|c| c.set((info.base_address as u64, info.base_address as u64 + info.region_size as u64)));
             }
             at = info.base_address as u64 + info.region_size as u64;
         }
