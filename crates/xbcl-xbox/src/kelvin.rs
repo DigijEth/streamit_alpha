@@ -165,6 +165,8 @@ pub struct Kelvin {
     pub triangles_drawn: u64,
     /// The render target (offset, pitch, width, height) most recently drawn into.
     pub last_target: (u32, u32, u32, u32),
+    /// Texture colour formats sampled, with how many samples each (and how many were unsupported).
+    pub formats_sampled: std::cell::RefCell<std::collections::BTreeMap<(u32, bool), u64>>,
     /// Pixels written per colour-surface address, to see where a game really draws.
     pub pixels_by_surface: std::collections::BTreeMap<u32, u64>,
     pub triangles_skipped: u64,
@@ -388,6 +390,9 @@ impl Kelvin {
     /// is set up or its format isn't supported yet.
     fn sample(&self, mem: &dyn GuestMemory, stage: usize, u: f32, v: f32) -> Option<[f32; 4]> {
         let [texture_offset, format, texture_control1, texture_rect] = self.tex[stage];
+        if !matches!((format >> 8) & 0xFF, 0x00 | 0x02..=0x07 | 0x0B | 0x19 | 0x10 | 0x11 | 0x12 | 0x1E | 0x0C | 0x0E | 0x0F) { let mut m = self.formats_sampled.borrow_mut(); let n = m.len() as u32; if n < 12 { m.entry((0x1000_0000 | stage as u32, true)).or_insert(u64::from(format)); } }
+        let supported_probe = matches!((format >> 8) & 0xFF, 0x00 | 0x02..=0x07 | 0x0B | 0x19 | 0x10 | 0x11 | 0x12 | 0x1E | 0x0C | 0x0E | 0x0F);
+        *self.formats_sampled.borrow_mut().entry(((format >> 8) & 0xFF, supported_probe)).or_insert(0) += 1;
         let colour = (format >> 8) & 0xFF;
         let (log_u, log_v) = ((format >> 20) & 0xF, (format >> 24) & 0xF);
         let (width, height, swizzled) = match colour {
@@ -469,7 +474,7 @@ impl Kelvin {
             let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| crate::vsh::describe(w)).collect();
             let v0 = self.fetch(mem, 0, start);
             let extra0 = format!(" dma A handle {:#x} base {:#x}, B handle {:#x} base {:#x}, v0[0]={:?}", self.dma_a_handle, self.dma_a_base, self.dma_b_handle, self.dma_b_base, v0);
-            let extra = format!(" combiners {:x?}; c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", self.comb, &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
+            let extra = format!(" blend {} src {:#x} dst {:#x} alpha_test {} clear {:#x}; combiners {:x?}; c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", self.blend, self.blend_src, self.blend_dst, self.alpha_test, self.clear_color, self.comb, &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
             self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])) + &extra + &extra0);
         }
         self.pending.extend(outputs);
@@ -601,7 +606,7 @@ impl Kelvin {
                 let to8 = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
                 let argb = (to8(rgba[3]) << 24) | (to8(rgba[0]) << 16) | (to8(rgba[1]) << 8) | to8(rgba[2]);
                 let at = base.wrapping_add(y as u32 * self.pitch + x as u32 * bpp);
-                let argb = if self.blend {
+                let argb = if self.blend && std::env::var_os("XBCL_NOBLEND").is_none() {
                     let mut old = [0u8; 4];
                     mem.read(at, &mut old[..bpp as usize]);
                     let dst = decode_pixel(format, &old).map(|c| f32::from(c) / 255.0);

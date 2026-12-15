@@ -854,6 +854,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                     let _ = writeln!(out, "  render target unreadable: {w}x{h} offset {:#x} pitch {}", gpu.kelvin.color_offset, gpu.kelvin.pitch);
                 }
             }
+            let _ = writeln!(out, "  texture formats sampled (format, supported): {:x?}", gpu.kelvin.formats_sampled.borrow());
             let _ = writeln!(out, "  image blits: {}", gpu.blits);
             let _ = writeln!(out, "  copy-engine copies: {}", gpu.copies);
             let _ = writeln!(out, "  display start addresses written: {:x?}", gpu.display_starts);
