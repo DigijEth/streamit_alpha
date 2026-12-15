@@ -3,29 +3,30 @@
 //! out.png` also saves the picture the display is showing. Build with
 //! `--target i686-pc-windows-msvc`.
 
-/// The game wants its code at 0x10000, and now and then Windows has already
-/// put something of its own there (it places a few things at random). That
-/// can't be fixed from inside the process, but the next launch will almost
-/// always be fine, so the program starts itself again a few times.
-const RETRIES: u32 = 12;
+/// The game wants its code at 0x10000, and Windows sometimes already has
+/// something of its own there (it places a few things at random low addresses).
+/// The catch is that the layout is decided per *program file*, not per launch:
+/// running the same file again gives the same clash. A copy of the file under a
+/// new name gets a fresh layout, so on a clash the program runs a temporary
+/// copy of itself, a few times if need be.
+const RETRIES: u32 = 8;
 const RETRY_ENV: &str = "XBCL_RUN32_ATTEMPT";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(path) = args.first() else {
-        eprintln!("usage: xbcl-run32 <game.xbe or game folder> [seconds]");
+        eprintln!("usage: xbcl-run32 <game.xbe or game folder> [seconds] [--dump-frame out.png]");
         std::process::exit(2);
     };
     let seconds = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10);
-    // `--dump-frame out.png` writes what the display is showing when the run ends.
     let dump = args.iter().position(|a| a == "--dump-frame").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     match xbcl_runner::run_xbe(std::path::Path::new(path), seconds, dump.as_deref()) {
         Ok(report) => print!("{report}"),
         Err(e) if e.starts_with(xbcl_runner::ADDRESS_CLASH) => {
             let attempt: u32 = std::env::var(RETRY_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
             if attempt < RETRIES {
-                if let Ok(status) = std::process::Command::new(std::env::current_exe().unwrap_or_default()).args(&args).env(RETRY_ENV, (attempt + 1).to_string()).status() {
-                    std::process::exit(status.code().unwrap_or(1));
+                if let Some(code) = run_a_copy(&args, attempt + 1) {
+                    std::process::exit(code);
                 }
             }
             eprintln!("{e}");
@@ -36,4 +37,16 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+/// Runs a uniquely named copy of this program with the same arguments and
+/// returns its exit code (`None` if the copy couldn't be made or started).
+fn run_a_copy(args: &[String], attempt: u32) -> Option<i32> {
+    let me = std::env::current_exe().ok()?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.subsec_nanos();
+    let copy = std::env::temp_dir().join(format!("xbcl-run32-{}-{attempt}-{nanos}.exe", std::process::id()));
+    std::fs::copy(&me, &copy).ok()?;
+    let status = std::process::Command::new(&copy).args(args).env(RETRY_ENV, attempt.to_string()).status();
+    let _ = std::fs::remove_file(&copy);
+    status.ok().map(|s| s.code().unwrap_or(1))
 }

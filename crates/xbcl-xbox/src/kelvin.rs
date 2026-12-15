@@ -37,6 +37,13 @@ pub const SET_CLEAR_RECT_HORIZONTAL: u32 = 0x1D98;
 pub const SET_CLEAR_RECT_VERTICAL: u32 = 0x1D9C;
 pub const SET_BEGIN_END: u32 = 0x17FC;
 pub const DRAW_ARRAYS: u32 = 0x1810;
+/// Where the next semaphore write goes, and the method that performs it: the chip stores
+/// the given value there once all earlier work is finished. Games use this as a
+/// fence: they poll the memory until the number they sent shows up.
+pub const SET_SEMAPHORE_OFFSET: u32 = 0x1D6C;
+pub const BACK_END_WRITE_SEMAPHORE_RELEASE: u32 = 0x1D70;
+/// Binds the "context DMA" (a handle naming a window of memory) that semaphores are written into.
+pub const SET_CONTEXT_DMA_SEMAPHORE: u32 = 0x1A4;
 
 /// The Xbox's RAM, as the game addresses it, starts here; surface offsets from
 /// the chip are physical addresses, so a window address is `RAM_WINDOW + offset`.
@@ -83,10 +90,17 @@ pub struct Kelvin {
     zstencil_clear: u32,
     clear_rect_h: u32,
     clear_rect_v: u32,
+    semaphore_offset: u32,
+    /// The handle of the memory window semaphores go to, and where that window starts
+    /// (physical address; filled in by the caller just before a release).
+    pub semaphore_handle: u32,
+    pub semaphore_base: u32,
     /// How many times the game asked to draw, and how many vertices that came to.
     pub draw_calls: u64,
     pub vertices_seen: u64,
     pub clears: u64,
+    /// Every semaphore release performed, as (offset, value), oldest first.
+    pub semaphore_log: Vec<(u32, u32)>,
     /// Methods we saw but don't act on yet, with how often (to prioritise).
     pub ignored: HashMap<u32, u64>,
 }
@@ -116,6 +130,14 @@ impl Kelvin {
             SET_CLEAR_RECT_HORIZONTAL => self.clear_rect_h = data,
             SET_CLEAR_RECT_VERTICAL => self.clear_rect_v = data,
             CLEAR_SURFACE => self.clear(mem, data),
+            SET_CONTEXT_DMA_SEMAPHORE => self.semaphore_handle = data,
+            SET_SEMAPHORE_OFFSET => self.semaphore_offset = data,
+            BACK_END_WRITE_SEMAPHORE_RELEASE => {
+                // Everything queued before this has already run (we execute in order and
+                // at once), so the value can be stored straight away.
+                mem.write_u32(RAM_WINDOW.wrapping_add(self.semaphore_base).wrapping_add(self.semaphore_offset), data);
+                self.semaphore_log.push((self.semaphore_base.wrapping_add(self.semaphore_offset), data));
+            }
             DRAW_ARRAYS => {
                 // data: start index (low 24 bits), count-1 (high 8 bits)
                 self.draw_calls += 1;
@@ -253,6 +275,14 @@ mod tests {
         k.method(&mut mem, CLEAR_SURFACE, 0xF0);
         let frame = k.read_frame(&mem, 0x1000, 32, 4, 2).unwrap();
         assert_eq!(&frame.rgba[..4], &[0xFF, 0, 0, 0xFF]);
+    }
+
+    #[test]
+    fn a_semaphore_release_writes_its_value_into_memory() {
+        let (mut k, mut mem) = setup(8);
+        k.method(&mut mem, SET_SEMAPHORE_OFFSET, 0x2000);
+        k.method(&mut mem, BACK_END_WRITE_SEMAPHORE_RELEASE, 0xABCD);
+        assert_eq!(mem.read_u32(RAM_WINDOW + 0x2000), Some(0xABCD));
     }
 
     #[test]

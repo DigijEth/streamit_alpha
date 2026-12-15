@@ -149,6 +149,7 @@ impl Runtime {
                     let id = self.next_dpc_id.fetch_add(1, Ordering::Relaxed);
                     let _ = std::thread::Builder::new().stack_size(GUEST_STACK).spawn(move || {
                         CURRENT.with(|c| c.set(id));
+                        precommit_stack();
                         let Ok(view) = create_thread_block(0) else { return };
                         install_view(view);
                         // SAFETY: `routine` is the game's own DPC function (a stdcall taking
@@ -279,6 +280,21 @@ fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
         Outcome::Return(v) => u64::from(v),
         Outcome::Return64(v) => v,
         Outcome::Wait(_) => unreachable!("SharedKernel finishes every wait"),
+        Outcome::CallGuest { routine, args } => {
+            // SAFETY: a function in the loaded game (a stdcall), run on this thread with the
+            // game's view of the thread block restored for the duration.
+            let result = unsafe {
+                to_xbox();
+                let r = match args.as_slice() {
+                    [a] => std::mem::transmute::<usize, extern "stdcall" fn(u32) -> u32>(routine as usize)(*a),
+                    [a, b] => std::mem::transmute::<usize, extern "stdcall" fn(u32, u32) -> u32>(routine as usize)(*a, *b),
+                    _ => std::mem::transmute::<usize, extern "stdcall" fn() -> u32>(routine as usize)(),
+                };
+                to_windows();
+                r
+            };
+            u64::from(result & 0xFF) // BOOLEAN
+        }
         Outcome::ThreadExit(code) => {
             let _ = code;
             // SAFETY: ends only the calling host thread, as the game asked.
@@ -413,7 +429,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     let game_dir = xbe_path.parent().map(Path::to_path_buf).unwrap_or_default();
 
     // 1. The image goes at the address it was built for.
-    let base = host::alloc(xbe.base_addr, image.len()).ok_or_else(|| format!("{} ({}; next: {})", crate::ADDRESS_CLASH, host::describe(xbe.base_addr), host::describe(0x70000)))?;
+    let base = host::alloc(xbe.base_addr, image.len()).ok_or_else(|| format!("{} ({}; at 0x110000: {})", crate::ADDRESS_CLASH, host::describe(xbe.base_addr), host::describe(0x110000)))?;
     if base != xbe.base_addr {
         return Err(format!("the game wants {:#x} but Windows gave {base:#x}", xbe.base_addr));
     }
@@ -552,6 +568,50 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         rt().shared.with(|k, mem| k.expire_timers(mem));
         rt().pump_events();
     });
+    // The display's vertical blank, 60 times a second. A real chip signals it with an
+    // interrupt; if the game has registered a handler for the chip's interrupt line
+    // and enabled this one, call the handler (on its own thread, as hardware would
+    // interrupt the running code). Games wait on this to pace their frames.
+    std::thread::Builder::new()
+        .stack_size(GUEST_STACK)
+        .spawn(|| {
+            CURRENT.with(|c| c.set(0x3000));
+            precommit_stack();
+            let Ok(view) = create_thread_block(0) else { return };
+            install_view(view);
+            loop {
+                std::thread::sleep(Duration::from_millis(16));
+                if REPORTING.load(Ordering::Relaxed) {
+                    return;
+                }
+                if std::env::var_os("XBCL_NO_VBLANK").is_some() {
+                    continue;
+                }
+                let asserted = rt().gpu.lock().unwrap_or_else(|e| e.into_inner()).vblank();
+                if !asserted {
+                    continue;
+                }
+                let handlers: Vec<_> = rt().shared.with(|k, _| k.interrupts.iter().filter(|i| i.connected).copied().collect());
+                for isr in handlers {
+                    // SAFETY: the game's own interrupt handler, a stdcall taking the interrupt
+                    // object and its context.
+                    if std::env::var_os("XBCL_DEBUG").is_some() {
+                        eprintln!("interrupt: calling {:#x}({:#x}, {:#x})", isr.routine, isr.object, isr.context);
+                    }
+                    unsafe {
+                        let f: extern "stdcall" fn(u32, u32) -> u32 = std::mem::transmute(isr.routine as usize);
+                        to_xbox();
+                        f(isr.object, isr.context);
+                        to_windows();
+                    }
+                    if std::env::var_os("XBCL_DEBUG").is_some() {
+                        eprintln!("interrupt: returned");
+                    }
+                    rt().pump_events();
+                }
+            }
+        })
+        .map_err(|e| format!("couldn't start the interrupt thread: {e}"))?;
     spawn_guest_thread(ThreadSpec { id: 1, start_routine: xbe.entry_point, context: 0, system_routine: 0, tls_size: 0, suspended: false }, true);
 
     // 6. Wait for it to end, or for the time to run out.
@@ -625,7 +685,17 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let words: Vec<String> = (0..24).map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, pb + i * 4).map_or("?".into(), |v| format!("{v:x}"))).collect();
                 let _ = writeln!(out, "  command buffer guess at {pb:#x}: {}", words.join(" "));
             }
-            let _ = writeln!(out, "  3D engine: {} clears, {} draw calls ({} vertices); ignored methods (top): {}", gpu.kelvin.clears, gpu.kelvin.draw_calls, gpu.kelvin.vertices_seen, { let mut v: Vec<_> = gpu.kelvin.ignored.iter().collect(); v.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m)); v.iter().take(12).map(|(m, c)| format!("{m:#x} x{c}")).collect::<Vec<_>>().join(", ") });
+            let _ = writeln!(out, "  3D engine: {} clears, {} draw calls ({} vertices); ignored methods (top): {}", gpu.kelvin.clears, gpu.kelvin.draw_calls, gpu.kelvin.vertices_seen, { let mut v: Vec<_> = gpu.kelvin.ignored.iter().collect(); v.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m)); v.iter().take(80).map(|(m, c)| format!("{m:#x} x{c}")).collect::<Vec<_>>().join(", ") });
+            let _ = writeln!(out, "  most recent GPU accesses: {}", gpu.recent.iter().map(|a| format!("{}{:#x}={:#x}", if a.write { "w" } else { "r" }, a.offset, a.value)).collect::<Vec<_>>().join(" "));
+            let _ = writeln!(out, "  semaphore releases (offset,value): {:x?}", gpu.kelvin.semaphore_log);
+            {
+                let inst = rt.shared.with(|k, _| k.gpu_instance_memory);
+                let ramht = gpu.ramht_register();
+                let mem = HostMemory;
+                let _ = (inst, &mem);
+                let words = gpu.pramin_words(((ramht >> 12) & 0x1F) << 12, 24);
+                let _ = writeln!(out, "  instance memory {inst:#x}, RAMHT register {ramht:#x}, table words: {}", words.join(" "));
+            }
             let _ = writeln!(out, "  command-buffer kicks: {} (last PUT per channel with any: {:?})", gpu.kick_count, gpu.last_put.iter().enumerate().filter(|(_, p)| **p != 0).collect::<Vec<_>>());
             let _ = writeln!(out, "  last GPU access came from eip={:#x}", rt.last_gpu_eip.load(Ordering::Relaxed));
             let _ = writeln!(out, "  stack at a recent GPU access: {:x?}", rt.gpu_sample.lock().unwrap_or_else(|e| e.into_inner()));
@@ -832,7 +902,10 @@ unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
                     // The chip's command-buffer positions turned out to be physical addresses
                     // (the buffer's DMA object covers all of RAM), so they are offsets from the
                     // start of the RAM window.
-                    rt().gpu.lock().unwrap_or_else(|e| e.into_inner()).execute(&mut HostMemory, 0x8000_0000);
+                    let instance = rt().shared.with(|k, _| k.gpu_instance_memory);
+                    let mut gpu = rt().gpu.lock().unwrap_or_else(|e| e.into_inner());
+                    gpu.instance_memory = instance;
+                    gpu.execute(&mut HostMemory, 0x8000_0000);
                 }
                 let out = ctx as *mut u32;
                 for (slot, v) in [(5, regs.gp[0]), (4, regs.gp[1]), (3, regs.gp[2]), (2, regs.gp[3]), (10, regs.gp[4]), (6, regs.gp[5]), (1, regs.gp[6]), (0, regs.gp[7]), (7, regs.eip), (9, regs.eflags)] {

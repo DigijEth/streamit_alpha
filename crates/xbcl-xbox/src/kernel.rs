@@ -86,6 +86,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "KeSetEvent",
     "KeSetTimer",
     "KeStallExecutionProcessor",
+    "KeSynchronizeExecution",
     "KeWaitForSingleObject",
     "KfLowerIrql",
     "KfRaiseIrql",
@@ -156,6 +157,18 @@ pub enum HaltReason {
     Unknown(u32),
 }
 
+/// An interrupt service routine a game registered with `KeInitializeInterrupt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interrupt {
+    /// The game's `KINTERRUPT` object (its identity for connect/disconnect).
+    pub object: u32,
+    /// The function to call: `BOOLEAN routine(PKINTERRUPT, PVOID context)`.
+    pub routine: u32,
+    pub context: u32,
+    pub vector: u32,
+    pub connected: bool,
+}
+
 /// What a kernel call produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -168,6 +181,10 @@ pub enum Outcome {
     Wait(crate::waits::WaitSpec),
     /// The calling thread ended itself (`PsTerminateSystemThread`).
     ThreadExit(u32),
+    /// The kernel needs the game's own function run on the calling thread, and its
+    /// return value handed back as the call's result (`KeSynchronizeExecution` runs a
+    /// routine "with the interrupt held"). `args` are the routine's stdcall arguments.
+    CallGuest { routine: u32, args: Vec<u32> },
     /// The game asked to stop or restart the machine.
     Halt(HaltReason),
     /// A function we have not written yet, named.
@@ -233,6 +250,8 @@ pub struct Kernel {
     pub display: Option<crate::hardware::DisplayMode>,
     /// Where the GPU's instance memory was put, once claimed.
     pub gpu_instance_memory: u32,
+    /// Interrupt service routines the game has registered (and whether each is connected).
+    pub interrupts: Vec<Interrupt>,
     /// Our best guess at the graphics library's command buffer: the first 512 KB
     /// contiguous block it asked for. (A stand-in until the chip finds it the
     /// way hardware does, through a DMA object.)
@@ -258,6 +277,7 @@ impl Kernel {
             irql: 0,
             display: None,
             gpu_instance_memory: 0,
+            interrupts: Vec::new(),
             pushbuffer_guess: 0,
             timers: std::collections::HashMap::new(),
             threads: std::collections::HashMap::new(),
@@ -385,8 +405,32 @@ impl Kernel {
             "AvSetSavedDataAddress" | "AvSendTVEncoderOption" | "HalInitiateShutdown" | "HalRegisterShutdownNotification" => Outcome::Return(0),
             "HalReadWritePCISpace" => self.hal_read_write_pci_space(mem, a(3), a(4), a(5)),
             "HalGetInterruptVector" => self.hal_get_interrupt_vector(mem, a(0), a(1)),
-            "KeInitializeInterrupt" | "KeDisconnectInterrupt" => Outcome::Return(0),
-            "KeConnectInterrupt" => Outcome::Return(1), // nothing fires interrupts yet, but "connected" is the truthful answer
+            "KeInitializeInterrupt" => {
+                // (interrupt object, service routine, context, vector, irql, mode, share)
+                self.interrupts.push(Interrupt { object: a(0), routine: a(1), context: a(2), vector: a(3), connected: false });
+                Outcome::Return(0)
+            }
+            "KeConnectInterrupt" => {
+                let found = self.interrupts.iter_mut().find(|i| i.object == a(0));
+                Outcome::Return(match found {
+                    Some(i) => {
+                        i.connected = true;
+                        1
+                    }
+                    None => 0,
+                })
+            }
+            "KeDisconnectInterrupt" => {
+                let found = self.interrupts.iter_mut().find(|i| i.object == a(0));
+                Outcome::Return(match found {
+                    Some(i) => u32::from(std::mem::replace(&mut i.connected, false)),
+                    None => 0,
+                })
+            }
+            // KeSynchronizeExecution(interrupt, routine, context): runs the routine as if
+            // the interrupt were masked. Nothing else of ours runs concurrently with the
+            // game's handler in a way the routine could race with, so just run it.
+            "KeSynchronizeExecution" => Outcome::CallGuest { routine: a(1), args: vec![a(2)] },
             "KeInsertQueueDpc" => self.ke_insert_queue_dpc(mem, a(0)),
             "KeRemoveQueueDpc" => Outcome::Return(0),
             "KeBugCheck" => self.ke_bug_check(),

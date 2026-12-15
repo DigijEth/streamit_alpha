@@ -49,6 +49,8 @@ fn is_write_one_to_clear(offset: u32) -> bool {
 }
 
 /// The per-channel control blocks (PFIFO "USER" area), and the offset of PUT inside each.
+/// The window onto instance memory (the chip's object table) inside the register space.
+const PRAMIN_BASE: u32 = 0x0070_0000;
 const USER_BASE: u32 = 0x0080_0000;
 const USER_END: u32 = 0x00A0_0000;
 const USER_DMA_PUT: u32 = 0x40;
@@ -87,6 +89,8 @@ pub struct Nv2a {
     pub accesses: u64,
     /// How many times each register was read or written, to spot a polling loop.
     pub counts: HashMap<u32, u64>,
+    /// The most recent accesses (a ring).
+    pub recent: std::collections::VecDeque<Access>,
     /// Command-buffer ranges the game has handed over that [`Nv2a::execute`] hasn't read yet.
     kicks: Vec<Kick>,
     /// How many times the game has moved a channel's PUT pointer.
@@ -97,6 +101,9 @@ pub struct Nv2a {
     pub commands: Vec<(u32, u32, u32)>,
     /// How many times each method was called, whatever its data.
     pub method_counts: HashMap<u32, u64>,
+    /// Where the graphics library put the chip's instance memory (its object table), as a
+    /// game-memory address; set by the runner once the kernel has handed it out.
+    pub instance_memory: u32,
     /// The 3D engine.
     pub kelvin: crate::kelvin::Kelvin,
 }
@@ -112,7 +119,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), kicks: Vec::new(), kick_count: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default() }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), instance_memory: 0 }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -127,7 +134,13 @@ impl Nv2a {
             // Chip id: NV2A, revision A1. (The exact revision is assumed.)
             PMC_BOOT_0 => 0x02A0_00A1,
             // Nothing is ever pending: there are no interrupts yet.
-            PMC_INTR_0 => 0,
+            // The master interrupt register shows which engines have an enabled,
+            // pending interrupt: bit 24 display, 12 3D engine, 8 command processor,
+            // 20 timer, 28 bus.
+            PMC_INTR_0 => {
+                let pending = |status: u32, enable: u32| u32::from(self.regs.get(&status).copied().unwrap_or(0) & self.regs.get(&enable).copied().unwrap_or(0) != 0);
+                pending(0x0060_0100, 0x0060_0140) << 24 | pending(0x0040_0100, 0x0040_0140) << 12 | pending(0x0000_2100, 0x0000_2140) << 8 | pending(0x0000_9100, 0x0000_9140) << 20 | pending(0x0000_1100, 0x0000_1140) << 28
+            }
             // PCI header mirror: vendor 0x10DE (NVIDIA), device 0x02A0.
             PBUS_PCI_NV_0 => 0x02A0_10DE,
             // Framebuffer memory: 64 MB of unified memory (assumed encoding).
@@ -258,6 +271,46 @@ impl Nv2a {
         }
     }
 
+    /// Finds where the memory window ("context DMA" object) named by `handle` starts.
+    ///
+    /// The game builds a table of its chip objects in instance memory: a hash table
+    /// (RAMHT) of (handle, where the object lives) pairs, whose position is in a
+    /// register, and the objects themselves. A memory-window object is three words:
+    /// flags and class, a limit, and the start address (with flag bits below 0x1000).
+    /// Rather than reproduce the hash function, this scans the table for the handle.
+    /// 0 when it can't be found (the start of RAM, which is also the common answer).
+    /// `count` words of instance memory starting at byte `offset`, as hex text (for reports).
+    pub fn pramin_words(&self, offset: u32, count: u32) -> Vec<String> {
+        (0..count).map(|i| format!("{:x}", self.regs.get(&(PRAMIN_BASE + offset + i * 4)).copied().unwrap_or(0))).collect()
+    }
+
+    /// The RAMHT register (hash table position), for reports.
+    pub fn ramht_register(&self) -> u32 {
+        self.regs.get(&0x0000_2210).copied().unwrap_or(0)
+    }
+
+    pub fn dma_base(&self, _mem: &dyn crate::memory::GuestMemory, handle: u32) -> u32 {
+        if handle == 0 {
+            return 0;
+        }
+        // Instance memory is reached through a 1 MB window of the register space
+        // (PRAMIN, at 0x700000), which this model stores like any other register.
+        let pramin = |offset: u32| self.regs.get(&(PRAMIN_BASE + offset)).copied().unwrap_or(0);
+        let ramht = self.ramht_register();
+        let table = ((ramht >> 12) & 0x1F) << 12;
+        let size = 1u32 << (((ramht >> 16) & 3) + 12);
+        let mut at = 0;
+        while at < size {
+            let (h, ctx) = (pramin(table + at), pramin(table + at + 4));
+            if h == handle && ctx != 0 {
+                let object = (ctx & 0xFFFF) << 4;
+                return pramin(object + 8) & !0xFFF;
+            }
+            at += 8;
+        }
+        0
+    }
+
     fn method(&mut self, mem: &mut dyn crate::memory::GuestMemory, channel: u32, subchannel: u32, method: u32, data: u32) {
         *self.method_counts.entry(method).or_insert(0) += 1;
         if self.commands.len() < 300 {
@@ -269,6 +322,9 @@ impl Nv2a {
         }
         // Subchannel 0 carries the 3D class in every command stream seen so far (the
         // others get the memory-copy and 2D-blit classes).
+        if subchannel == 0 && method == crate::kelvin::BACK_END_WRITE_SEMAPHORE_RELEASE {
+            self.kelvin.semaphore_base = self.dma_base(mem, self.kelvin.semaphore_handle);
+        }
         if subchannel == 0 && method >= 0x100 {
             self.kelvin.method(mem, method, data);
         }
@@ -287,6 +343,14 @@ impl Nv2a {
         self.kelvin.read_frame(mem, offset, pitch, w, h)
     }
 
+    /// The display has reached the start of the vertical blank: raises that interrupt.
+    /// Returns whether the chip's interrupt line is now asserted (some engine has an
+    /// enabled, pending interrupt) so the caller knows to run the game's handler.
+    pub fn vblank(&mut self) -> bool {
+        *self.regs.entry(0x0060_0100).or_insert(0) |= 1;
+        self.register(PMC_INTR_0) != 0
+    }
+
     /// The `n` registers touched most often, busiest first: a game stuck
     /// waiting on the chip shows up here as one register with a huge count.
     pub fn busiest(&self, n: usize) -> Vec<(u32, u64)> {
@@ -299,6 +363,10 @@ impl Nv2a {
     fn record(&mut self, access: Access) {
         self.accesses += 1;
         *self.counts.entry(access.offset & !3).or_insert(0) += 1;
+        if self.recent.len() == 24 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(access);
         if self.trace.len() < TRACE_LIMIT {
             self.trace.push(access);
         }
@@ -399,6 +467,17 @@ mod tests {
         assert_eq!(gpu.read(MMIO_BASE + PFIFO_RUNOUT_STATUS, 4) & 0x10, 0x10);
         gpu.write(MMIO_BASE + PFIFO_CACHE1_DMA_PUSH, 4, 0x10);
         assert_eq!(gpu.read(MMIO_BASE + PFIFO_CACHE1_DMA_PUSH, 4) & 0x10, 0, "never busy");
+    }
+
+    #[test]
+    fn a_vertical_blank_raises_the_master_interrupt_only_when_enabled() {
+        let mut gpu = Nv2a::new();
+        assert!(!gpu.vblank(), "not enabled: no interrupt");
+        gpu.write(MMIO_BASE + 0x60_0140, 4, 1); // enable the display's vblank interrupt
+        assert!(gpu.vblank());
+        assert_eq!(gpu.read(MMIO_BASE + PMC_INTR_0, 4) >> 24, 1);
+        gpu.write(MMIO_BASE + 0x60_0100, 4, 1); // acknowledged
+        assert_eq!(gpu.read(MMIO_BASE + PMC_INTR_0, 4), 0);
     }
 
     #[test]

@@ -191,6 +191,17 @@ This repository builds two apps, and each entry says which one it affects:
   is scanning out (a small PNG writer is included). On the homebrew, that image
   is its start-up credits screen, drawn into the frame buffer by the game
   itself. Triangles are not drawn yet (the draw calls are only counted).
+- **Server:** the original-Xbox runner now has a heartbeat: the display's
+  vertical blank fires 60 times a second as a real interrupt (the chip's master
+  interrupt register reports it, the game's registered handler is called on its
+  own thread), `KeSynchronizeExecution` runs the game's routine, semaphore
+  releases write into the memory window the game named (found by looking the
+  handle up in the chip's object table), and `NtQueryInformationFile` /
+  `NtQueryVolumeInformationFile` cover what the game asks. With those the
+  homebrew's render loop runs: about 95 frames in 10 seconds, each with a
+  clear and a dozen draw calls. Nothing is rasterised yet, so the frame is
+  black. Start-up is also reliable now: the address clash is decided per
+  program file, so on a clash the runner runs a temporary copy of itself.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS
