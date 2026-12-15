@@ -14,6 +14,10 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Client:** **Config files** tab in a core's settings, for cores that keep
+  settings in files of their own (Dolphin's `Dolphin.ini` and `GFX.ini`).
+  Every key in the file is editable; on/off values are switches; keys the
+  core overwrites from its options at every launch are locked and say so.
 - **Client:** **My Games** now has two tabs, **Library** (the game grid, as
   before) and **Cores**. `/games?tab=cores` opens the Cores tab directly.
 - **Client:** The **Cores** tab is a store with one card per offered core:

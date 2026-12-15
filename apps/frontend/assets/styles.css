@@ -5662,3 +5662,8 @@ input[type="checkbox"].core-switch:checked::before { transform: translateX(1.05r
   .core-manual { margin-left: 0; }
   .core-manual-panel { left: 0; right: auto; }
 }
+
+/* A core config-file key the core overwrites from its options at launch. */
+.core-option.forced {
+  opacity: 0.6;
+}

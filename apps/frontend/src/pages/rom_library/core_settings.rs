@@ -49,7 +49,8 @@ use libretro_host::{
 };
 use serde::{Deserialize, Serialize};
 use streamit_emulation::{
-    check_bios, core_config_dir, core_info, core_options_path, BiosReport, FirmwareState, OptFile,
+    check_bios, core_config_dir, core_info, core_options_path, native_config_files, BiosReport,
+    CoreDirs, FirmwareState, IniEntry, IniFile, NativeConfigFile, OptFile,
 };
 
 use super::core_install::CORE_EXTENSION;
@@ -75,16 +76,20 @@ pub(super) enum SettingsTab {
     Bios,
     Hacks,
     Cheats,
+    /// The core's own config files (Dolphin's `Dolphin.ini`, `GFX.ini`). Only
+    /// shown for cores that have them.
+    ConfigFiles,
     Advanced,
 }
 
 impl SettingsTab {
-    const ALL: [SettingsTab; 6] = [
+    const ALL: [SettingsTab; 7] = [
         SettingsTab::Video,
         SettingsTab::Sound,
         SettingsTab::Bios,
         SettingsTab::Hacks,
         SettingsTab::Cheats,
+        SettingsTab::ConfigFiles,
         SettingsTab::Advanced,
     ];
 
@@ -95,6 +100,7 @@ impl SettingsTab {
             SettingsTab::Bios => "BIOS",
             SettingsTab::Hacks => "Hacks & fixes",
             SettingsTab::Cheats => "Cheats",
+            SettingsTab::ConfigFiles => "Config files",
             SettingsTab::Advanced => "Advanced",
         }
     }
@@ -358,6 +364,7 @@ pub(super) fn CoreSettingsDialog(
     let title = info.map(|i| i.core_name.clone()).unwrap_or_else(|| short_name.clone());
     let consoles = systems.iter().map(systems::label).collect::<Vec<_>>().join(" · ");
     let active = *tab.read();
+    let has_config_files = !native_config_files(&short_name).is_empty();
 
     rsx! {
         div {
@@ -400,7 +407,7 @@ pub(super) fn CoreSettingsDialog(
                 }
 
                 nav { class: "core-settings-tabs", role: "tablist",
-                    for t in SettingsTab::ALL {
+                    for t in SettingsTab::ALL.into_iter().filter(|t| *t != SettingsTab::ConfigFiles || has_config_files) {
                         button {
                             key: "{t.label()}",
                             r#type: "button",
@@ -648,6 +655,9 @@ fn SettingsPanels(
         }
         SettingsTab::Bios => rsx! {
             BiosPanel { short_name: short_name.clone() }
+        },
+        SettingsTab::ConfigFiles => rsx! {
+            ConfigFilesPanel { short_name: short_name.clone() }
         },
         SettingsTab::Hacks => {
             let update = update_app.clone();
@@ -1046,6 +1056,153 @@ fn BiosPanel(short_name: String) -> Element {
     }
 }
 
+/// The directories a core is run with: the BIOS folder and the save folder.
+/// The probe and, later, the game runner use the same pair, so a core's own
+/// config files are found where it actually writes them.
+fn core_dirs(home: &EmulationHome) -> CoreDirs {
+    CoreDirs { system: home.system(), save: save_dir(home) }
+}
+
+/// Whether an ini value is a Dolphin-style boolean.
+fn ini_bool(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// The Config files tab: each of the core's own config files, every key in
+/// it editable, and the keys the core overwrites at launch marked and locked.
+#[component]
+fn ConfigFilesPanel(short_name: String) -> Element {
+    let home = use_hook(EmulationHome::locate);
+    let dirs = core_dirs(&home);
+    rsx! {
+        p { class: "core-option-info",
+            "These are the core's own settings files, edited in place. Keys marked \"Set by the \
+             core's options\" are overwritten from the other tabs every time a game starts, so \
+             change them there."
+        }
+        for file in native_config_files(&short_name).iter() {
+            ConfigFileSection { key: "{file.file_name}", file: *file, dirs: dirs.clone() }
+        }
+    }
+}
+
+#[component]
+fn ConfigFileSection(file: NativeConfigFile, dirs: CoreDirs) -> Element {
+    let (path, exists) = file.resolve(&dirs);
+    let mut ini = use_signal({
+        let path = path.clone();
+        move || IniFile::load(&path).map_err(|err| err.to_string())
+    });
+    let mut status = use_signal(|| None::<Result<String, String>>);
+    let path_text = path.display().to_string();
+
+    let content = match &*ini.read() {
+        Err(err) => rsx! { p { class: "error", "{path_text} could not be read: {err}" } },
+        Ok(_) if !exists => rsx! {
+            p { class: "core-settings-empty",
+                "This file doesn't exist yet. The core creates it the first time a game runs, \
+                 and its settings appear here after that."
+            }
+        },
+        Ok(loaded) => {
+            let mut by_section: Vec<(String, Vec<IniEntry>)> = Vec::new();
+            for entry in loaded.entries() {
+                match by_section.iter_mut().find(|(name, _)| *name == entry.section) {
+                    Some((_, entries)) => entries.push(entry),
+                    None => by_section.push((entry.section.clone(), vec![entry])),
+                }
+            }
+            if by_section.is_empty() {
+                rsx! { p { class: "core-settings-empty", "This file has no settings in it." } }
+            } else {
+                rsx! {
+                    for (section, entries) in by_section.into_iter() {
+                        section { key: "{section}", class: "core-settings-group",
+                            h4 { class: "core-settings-group-title", "[{section}]" }
+                            for entry in entries.into_iter() {
+                                {
+                                    let forced = file.is_forced(&entry.section, &entry.key);
+                                    let save_path = path.clone();
+                                    let (section_name, key_name) = (entry.section.clone(), entry.key.clone());
+                                    let mut write = move |value: String| {
+                                        let result = match ini.write().as_mut() {
+                                            Ok(file) => {
+                                                file.set(&section_name, &key_name, &value);
+                                                file.save(&save_path).map_err(|err| err.to_string())
+                                            }
+                                            Err(err) => Err(err.clone()),
+                                        };
+                                        status.set(Some(match result {
+                                            Ok(()) => Ok(format!("Saved to {}", save_path.display())),
+                                            Err(err) => Err(format!("Could not save {}: {err}", save_path.display())),
+                                        }));
+                                    };
+                                    let control = match ini_bool(&entry.value) {
+                                        Some(on) => rsx! {
+                                            input {
+                                                r#type: "checkbox",
+                                                class: "core-switch",
+                                                role: "switch",
+                                                "aria-label": "{entry.key}",
+                                                checked: on,
+                                                disabled: forced,
+                                                onchange: move |evt: FormEvent| {
+                                                    write(if evt.checked() { "True".into() } else { "False".into() })
+                                                },
+                                            }
+                                        },
+                                        None => rsx! {
+                                            input {
+                                                r#type: "text",
+                                                class: "core-folder-input",
+                                                "aria-label": "{entry.key}",
+                                                value: "{entry.value}",
+                                                disabled: forced,
+                                                onchange: move |evt| write(evt.value().trim().to_string()),
+                                            }
+                                        },
+                                    };
+                                    rsx! {
+                                        div { key: "{entry.key}", class: if forced { "core-option forced" } else { "core-option" },
+                                            div { class: "core-option-text",
+                                                span { class: "core-option-label rom-mono", "{entry.key}" }
+                                                if forced {
+                                                    span { class: "core-option-info", "Set by the core's options at every launch." }
+                                                }
+                                            }
+                                            {control}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    rsx! {
+        section { class: "core-settings-group",
+            h3 { class: "core-settings-group-title", "{file.label}" }
+            div { class: "core-folder-row",
+                code { class: "core-folder-path", "{path_text}" }
+            }
+            {content}
+            if let Some(result) = status.read().as_ref() {
+                match result {
+                    Ok(msg) => rsx! { p { class: "core-settings-saved", role: "status", "{msg}" } },
+                    Err(msg) => rsx! { p { class: "error", role: "alert", "{msg}" } },
+                }
+            }
+        }
+    }
+}
+
 fn bios_table(report: &BiosReport) -> Element {
     rsx! {
         div { class: "core-bios-scroll",
@@ -1287,6 +1444,47 @@ mod tests {
         }
         out.push_str(rest);
         out
+    }
+
+    /// Renders Dolphin's GFX.ini section from a real-shaped file: every key is
+    /// shown, booleans are switches, and a key the core overwrites at launch
+    /// is locked and says why.
+    #[test]
+    fn dolphin_config_file_keys_render_and_forced_ones_are_locked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dirs = CoreDirs { system: dir.path().join("system"), save: dir.path().join("saves") };
+        let gfx = *native_config_files("dolphin").iter().find(|f| f.file_name == "GFX.ini").unwrap();
+
+        #[derive(Props, Clone, PartialEq)]
+        struct Case {
+            file: NativeConfigFile,
+            dirs: CoreDirs,
+        }
+        fn app(case: Case) -> Element {
+            rsx! { ConfigFileSection { file: case.file, dirs: case.dirs } }
+        }
+        let render = |dirs: &CoreDirs| {
+            let mut dom = VirtualDom::new_with_props(app, Case { file: gfx, dirs: dirs.clone() });
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+
+        let missing = render(&dirs);
+        assert!(missing.contains("doesn&#39;t exist yet") || missing.contains("doesn't exist yet"), "{missing}");
+
+        let path = dirs.save.join("User/Config/GFX.ini");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[Settings]\nInternalResolution = 3\nShowFPS = False\n[Hacks]\nBBoxEnable = False\n")
+            .unwrap();
+        let html = decode_html(&render(&dirs));
+        assert!(html.contains("[Settings]") && html.contains("[Hacks]"), "{html}");
+        assert!(html.contains("ShowFPS"), "{html}");
+        assert_eq!(html.matches("Set by the core's options at every launch.").count(), 2, "{html}");
+        // InternalResolution is forced: locked text box with its value.
+        assert!(html.contains("core-option forced"), "{html}");
+        assert!(html.contains("value=\"3\""), "{html}");
+        // ShowFPS is free: an enabled switch.
+        assert!(html.contains("aria-label=\"ShowFPS\""), "{html}");
     }
 
     #[test]
