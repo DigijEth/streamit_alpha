@@ -518,6 +518,38 @@ pub(crate) async fn run(
     let cert_path = resolved_tls.cert_path();
     let tls_config = resolved_tls.into_rustls_config().await?;
 
+    // Experimental HTTP/3 (`server.http3`): the same app over QUIC on the
+    // same port number (UDP), with the same certificate. HTTPS responses
+    // advertise it with `Alt-Svc`; HTTP/2 over TCP stays for everyone else.
+    let app = if config.server.http3 {
+        let alt_svc = axum::http::HeaderValue::from_str(&net_setup::http3::alt_svc_value(bound_port))
+            .context("building the Alt-Svc header")?;
+        let app = app.layer(axum::middleware::map_response(move |mut response: axum::response::Response| {
+            let alt_svc = alt_svc.clone();
+            async move {
+                response.headers_mut().insert("alt-svc", alt_svc);
+                response
+            }
+        }));
+        match net_setup::http3::quic_server_config(&tls_config.get_inner()) {
+            Ok(quic) => {
+                let h3_app = app.clone();
+                let h3_addr: std::net::SocketAddr = addr
+                    .parse()
+                    .with_context(|| format!("parsing HTTP/3 bind address {addr:?}"))?;
+                tokio::spawn(async move {
+                    if let Err(err) = net_setup::http3::serve(h3_app, h3_addr, quic).await {
+                        tracing::warn!(error = %err, "experimental HTTP/3 stopped; HTTPS carries on");
+                    }
+                });
+            }
+            Err(err) => tracing::warn!(error = %err, "experimental HTTP/3 not started; HTTPS carries on"),
+        }
+        app
+    } else {
+        app
+    };
+
     if external {
         // Best-effort UPnP/NAT-PMP port mapping — the one thing external
         // mode adds on top of the LAN listener. Spawned rather than awaited

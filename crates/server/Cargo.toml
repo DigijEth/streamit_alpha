@@ -39,7 +39,9 @@ time = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "fs", "process"] }
 axum = { version = "0.7", features = ["macros"] }
 tower-http = { version = "0.5", features = ["cors", "trace", "fs"] }
-tower = "0.4"
+# `util` for `ServiceExt::oneshot` (the HTTP/3 bridge drives the router
+# directly); 0.5 is the version axum is built on.
+tower = { version = "0.5", features = ["util"] }
 
 sea-orm = { version = "1", features = [
     "sqlx-sqlite",
@@ -91,6 +93,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # directly because Rust's extern-prelude rules mean it can't be `use`d
 # otherwise.
 rustls-pemfile = "2"
+# Experimental HTTP/3 (`net_setup::http3`, off unless `server.http3` is set):
+# QUIC via quinn, HTTP/3 framing via h3, bridged to the same axum app.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+h3 = "0.0.9"
+h3-quinn = "0.0.12"
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
 
 # Windows Service Control Manager integration — lets this binary run as a
 # real background service ("StreamItServer") rather than only as a console

@@ -14,6 +14,14 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
+  (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
+  QUIC on the same port number over UDP, with its own certificate, and HTTPS
+  responses advertise it with `Alt-Svc: h3=":<port>"`. Off by default;
+  HTTP/2 over TCP stays for browsers and networks that block UDP. Built on
+  `quinn` and `h3` with StreamIt's own bridge into the axum app (request
+  bodies up to 16 MB, responses streamed). Tested with a real HTTP/3 round
+  trip on loopback.
 - **Client:** `crates/ps-remote-play`, StreamIt's own PlayStation Remote Play
   client (PS4/PS5), started. Step 1 of 7 is in: the stream key agreement
   (ECDH P-256/P-521 with signed keys), the per-direction key schedule, and

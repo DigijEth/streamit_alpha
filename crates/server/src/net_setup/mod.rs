@@ -17,6 +17,7 @@
 //! exposed for a relay layer to read later, but nothing here resolves or
 //! verifies it.
 
+pub mod http3;
 pub mod https_redirect;
 pub mod tls;
 pub mod upnp;

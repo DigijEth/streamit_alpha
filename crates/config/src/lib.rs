@@ -116,6 +116,11 @@ pub struct ServerConfig {
     /// Shares the shape `docs/WATCHPARTY_DESIGN.md`'s `public_hint_host`
     /// will eventually reuse for friend-to-friend pairing.
     pub public_hostname: Option<String>,
+    /// **Experimental.** Also serve HTTP/3 (QUIC) on the same port number
+    /// over UDP, alongside HTTPS on TCP, and advertise it with `Alt-Svc`.
+    /// Off by default; `STREAMIT_SERVER__HTTP3=true` or `http3 = true` under
+    /// `[server]` turns it on. See `server`'s `net_setup::http3`.
+    pub http3: bool,
 }
 
 impl Default for ServerConfig {
@@ -126,6 +131,7 @@ impl Default for ServerConfig {
             mode: ServerMode::default(),
             tls: TlsConfig::default(),
             public_hostname: None,
+            http3: false,
         }
     }
 }
