@@ -322,6 +322,10 @@ impl Nv2a {
         }
         // Subchannel 0 carries the 3D class in every command stream seen so far (the
         // others get the memory-copy and 2D-blit classes).
+        if subchannel == 0 && method == crate::kelvin::DRAW_ARRAYS {
+            self.kelvin.dma_a_base = self.dma_base(mem, self.kelvin.dma_a_handle());
+            self.kelvin.dma_b_base = self.dma_base(mem, self.kelvin.dma_b_handle());
+        }
         if subchannel == 0 && method == crate::kelvin::BACK_END_WRITE_SEMAPHORE_RELEASE {
             self.kelvin.semaphore_base = self.dma_base(mem, self.kelvin.semaphore_handle);
         }

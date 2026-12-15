@@ -1,4 +1,14 @@
 # Changelog
+- **Server:** **the first 3D picture.** The 3D engine now draws triangles: it
+  reads vertex arrays (floats, bytes, shorts), runs them through the chip's
+  fixed-function transform (the composite matrix) or through a vertex program
+  (`vsh`: an interpreter for the NV2A's vertex program instruction set, with
+  tests), assembles triangle lists, strips, fans and quads, samples swizzled
+  and linear textures (the swizzle is a bit-interleave of x and y), and fills the
+  triangles with their interpolated colour times the texture. Lighting,
+  depth testing, blending and the pixel combiners are not done yet. The
+  homebrew's splash screen now shows its yellow textured sphere under the
+  credits text, with visible gaps where depth and ordering still matter.
 
 All notable changes to StreamIt are recorded here. Every change gets an
 entry under **Unreleased** as it is made; when a release is cut, that section

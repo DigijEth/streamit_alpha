@@ -696,6 +696,13 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let words = gpu.pramin_words(((ramht >> 12) & 0x1F) << 12, 24);
                 let _ = writeln!(out, "  instance memory {inst:#x}, RAMHT register {ramht:#x}, table words: {}", words.join(" "));
             }
+            let _ = writeln!(out, "  triangles drawn {}, skipped {}", gpu.kelvin.triangles_drawn, gpu.kelvin.triangles_skipped);
+            if !gpu.kelvin.methods_before_first_draw.is_empty() {
+                let _ = writeln!(out, "  methods before the first draw: {}", gpu.kelvin.methods_before_first_draw.iter().map(|(m, d)| format!("{m:x}={d:x}")).collect::<Vec<_>>().join(" "));
+            }
+            if let Some(d) = &gpu.kelvin.first_draw {
+                let _ = writeln!(out, "  first draw: {d}");
+            }
             let _ = writeln!(out, "  command-buffer kicks: {} (last PUT per channel with any: {:?})", gpu.kick_count, gpu.last_put.iter().enumerate().filter(|(_, p)| **p != 0).collect::<Vec<_>>());
             let _ = writeln!(out, "  last GPU access came from eip={:#x}", rt.last_gpu_eip.load(Ordering::Relaxed));
             let _ = writeln!(out, "  stack at a recent GPU access: {:x?}", rt.gpu_sample.lock().unwrap_or_else(|e| e.into_inner()));

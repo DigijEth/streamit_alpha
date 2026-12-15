@@ -20,6 +20,7 @@
 //! tally the requests.
 
 use crate::memory::GuestMemory;
+use crate::vsh::{Vec4, VertexProcessor};
 use std::collections::HashMap;
 use xbcl_common::Frame;
 
@@ -37,6 +38,27 @@ pub const SET_CLEAR_RECT_HORIZONTAL: u32 = 0x1D98;
 pub const SET_CLEAR_RECT_VERTICAL: u32 = 0x1D9C;
 pub const SET_BEGIN_END: u32 = 0x17FC;
 pub const DRAW_ARRAYS: u32 = 0x1810;
+pub const SET_TRANSFORM_PROGRAM_LOAD: u32 = 0x1E9C;
+pub const SET_TRANSFORM_PROGRAM_START: u32 = 0x1EA0;
+pub const SET_TRANSFORM_CONSTANT_LOAD: u32 = 0x1EA4;
+/// 32 words of program (0xB00..0xB7C) and 32 words of constants (0xB80..0xBFC).
+pub const SET_TRANSFORM_PROGRAM: u32 = 0xB00;
+pub const SET_TRANSFORM_CONSTANT: u32 = 0xB80;
+/// The viewport offset and scale live in two reserved constant slots (59 and 58).
+pub const SET_VIEWPORT_OFFSET: u32 = 0xA20;
+pub const SET_VIEWPORT_SCALE: u32 = 0xAF0;
+pub const SET_VERTEX_DATA_ARRAY_OFFSET: u32 = 0x1720;
+pub const SET_VERTEX_DATA_ARRAY_FORMAT: u32 = 0x1760;
+pub const SET_CONTEXT_DMA_VERTEX_A: u32 = 0x19C;
+/// Hardware fixed-function transform: the 4x4 matrix (row-major, 16 floats) that takes a model-space
+/// position straight to window coordinates before the divide by w.
+pub const SET_COMPOSITE_MATRIX: u32 = 0x680;
+pub const SET_TRANSFORM_EXECUTION_MODE: u32 = 0x1E94;
+pub const SET_TEXTURE_OFFSET: u32 = 0x1B00;
+pub const SET_TEXTURE_FORMAT: u32 = 0x1B04;
+pub const SET_TEXTURE_CONTROL1: u32 = 0x1B0C;
+pub const SET_TEXTURE_IMAGE_RECT: u32 = 0x1B1C;
+pub const SET_CONTEXT_DMA_VERTEX_B: u32 = 0x1A0;
 /// Where the next semaphore write goes, and the method that performs it: the chip stores
 /// the given value there once all earlier work is finished. Games use this as a
 /// fence: they poll the memory until the number they sent shows up.
@@ -95,6 +117,34 @@ pub struct Kelvin {
     /// (physical address; filled in by the caller just before a release).
     pub semaphore_handle: u32,
     pub semaphore_base: u32,
+    /// The vertex program and its constants, and where the next upload lands.
+    pub vp: VertexProcessor,
+    program_word: usize,
+    constant_word: usize,
+    /// Vertex data arrays: where each lives (offset, with bit 31 choosing window B) and its layout.
+    array_offset: [u32; 16],
+    array_format: [u32; 16],
+    composite: [f32; 16],
+    exec_mode: u32,
+    texture_offset: u32,
+    texture_format: u32,
+    texture_control1: u32,
+    texture_rect: u32,
+    texture_dma_base: u32,
+    dma_a_handle: u32,
+    dma_b_handle: u32,
+    pub dma_a_base: u32,
+    pub dma_b_base: u32,
+    /// The primitive being drawn (0 = none): 5 triangles, 6 strip, 7 fan, 8 quads, ...
+    primitive: u32,
+    /// Triangles actually rasterised, and how many were skipped (off-screen or degenerate).
+    pub triangles_drawn: u64,
+    pub triangles_skipped: u64,
+    /// A description of the first draw call, for reports.
+    pub first_draw: Option<String>,
+    /// The methods that arrived just before the first draw (a rolling window, frozen at it).
+    recent_methods: std::collections::VecDeque<(u32, u32)>,
+    pub methods_before_first_draw: Vec<(u32, u32)>,
     /// How many times the game asked to draw, and how many vertices that came to.
     pub draw_calls: u64,
     pub vertices_seen: u64,
@@ -106,6 +156,14 @@ pub struct Kelvin {
 }
 
 impl Kelvin {
+    pub fn dma_a_handle(&self) -> u32 {
+        self.dma_a_handle
+    }
+
+    pub fn dma_b_handle(&self) -> u32 {
+        self.dma_b_handle
+    }
+
     pub fn color_format(&self) -> ColorFormat {
         ColorFormat::from_bits(self.surface_format & 0xF)
     }
@@ -118,6 +176,12 @@ impl Kelvin {
 
     /// One method call from the command stream.
     pub fn method(&mut self, mem: &mut dyn GuestMemory, method: u32, data: u32) {
+        if self.first_draw.is_none() {
+            if self.recent_methods.len() == 400 {
+                self.recent_methods.pop_front();
+            }
+            self.recent_methods.push_back((method, data));
+        }
         match method {
             SET_SURFACE_CLIP_HORIZONTAL => self.clip_horizontal = data,
             SET_SURFACE_CLIP_VERTICAL => self.clip_vertical = data,
@@ -142,10 +206,226 @@ impl Kelvin {
                 // data: start index (low 24 bits), count-1 (high 8 bits)
                 self.draw_calls += 1;
                 self.vertices_seen += u64::from(data >> 24) + 1;
+                self.draw(mem, data & 0x00FF_FFFF, (data >> 24) + 1);
             }
+            SET_BEGIN_END => self.primitive = data,
+            SET_TRANSFORM_EXECUTION_MODE => self.exec_mode = data,
+            SET_TEXTURE_OFFSET => self.texture_offset = data,
+            SET_TEXTURE_FORMAT => self.texture_format = data,
+            SET_TEXTURE_CONTROL1 => self.texture_control1 = data,
+            SET_TEXTURE_IMAGE_RECT => self.texture_rect = data,
+            m if (SET_COMPOSITE_MATRIX..SET_COMPOSITE_MATRIX + 64).contains(&m) => self.composite[((m - SET_COMPOSITE_MATRIX) / 4) as usize] = f32::from_bits(data),
+            SET_CONTEXT_DMA_VERTEX_A => self.dma_a_handle = data,
+            SET_CONTEXT_DMA_VERTEX_B => self.dma_b_handle = data,
+            SET_TRANSFORM_PROGRAM_LOAD => self.program_word = data as usize * 4,
+            SET_TRANSFORM_PROGRAM_START => self.vp.start = data as usize,
+            SET_TRANSFORM_CONSTANT_LOAD => self.constant_word = data as usize * 4,
+            m if (SET_TRANSFORM_PROGRAM..SET_TRANSFORM_PROGRAM + 0x80).contains(&m) => {
+                // Every write appends the next word of the program, whichever of the 32
+                // addresses it came in on.
+                if let Some(slot) = self.vp.program.get_mut(self.program_word / 4) {
+                    slot[self.program_word % 4] = data;
+                }
+                self.program_word += 1;
+            }
+            m if (SET_TRANSFORM_CONSTANT..SET_TRANSFORM_CONSTANT + 0x80).contains(&m) => {
+                if let Some(slot) = self.vp.constants.get_mut(self.constant_word / 4) {
+                    slot[self.constant_word % 4] = f32::from_bits(data);
+                }
+                self.constant_word += 1;
+            }
+            m if (SET_VIEWPORT_OFFSET..SET_VIEWPORT_OFFSET + 16).contains(&m) => self.vp.constants[59][((m - SET_VIEWPORT_OFFSET) / 4) as usize] = f32::from_bits(data),
+            m if (SET_VIEWPORT_SCALE..SET_VIEWPORT_SCALE + 16).contains(&m) => self.vp.constants[58][((m - SET_VIEWPORT_SCALE) / 4) as usize] = f32::from_bits(data),
+            m if (SET_VERTEX_DATA_ARRAY_OFFSET..SET_VERTEX_DATA_ARRAY_OFFSET + 64).contains(&m) => self.array_offset[((m - SET_VERTEX_DATA_ARRAY_OFFSET) / 4) as usize] = data,
+            m if (SET_VERTEX_DATA_ARRAY_FORMAT..SET_VERTEX_DATA_ARRAY_FORMAT + 64).contains(&m) => self.array_format[((m - SET_VERTEX_DATA_ARRAY_FORMAT) / 4) as usize] = data,
             _ => *self.ignored.entry(method).or_insert(0) += 1,
         }
-        let _ = (self.zeta_offset, self.zstencil_clear, SET_BEGIN_END);
+        let _ = (self.zeta_offset, self.zstencil_clear);
+    }
+
+    /// Reads attribute `a` of vertex `index` from the vertex arrays.
+    fn fetch(&self, mem: &dyn GuestMemory, a: usize, index: u32) -> Vec4 {
+        let (offset, format) = (self.array_offset[a], self.array_format[a]);
+        let (kind, size, stride) = (format & 0xF, ((format >> 4) & 0xF) as usize, format >> 8);
+        let default = [0.0, 0.0, 0.0, 1.0];
+        if size == 0 {
+            return default;
+        }
+        let base = if offset & 0x8000_0000 != 0 { self.dma_b_base } else { self.dma_a_base };
+        let at = RAM_WINDOW.wrapping_add(base).wrapping_add(offset & 0x0FFF_FFFF).wrapping_add(index.wrapping_mul(stride));
+        let mut out = default;
+        match kind {
+            2 => {
+                for c in 0..size.min(4) {
+                    out[c] = mem.read_u32(at + 4 * c as u32).map_or(0.0, f32::from_bits);
+                }
+            }
+            0 | 3 => {
+                // Four bytes, normalised. Kind 0 is Direct3D colour order (B, G, R, A in memory).
+                let mut b = [0u8; 4];
+                mem.read(at, &mut b);
+                let [x, y, z, w] = b.map(|v| f32::from(v) / 255.0);
+                out = if kind == 0 { [z, y, x, w] } else { [x, y, z, w] };
+            }
+            1 | 4 => {
+                for c in 0..size.min(4) {
+                    let v = mem.read_u16(at + 2 * c as u32).map_or(0, |v| v as i16);
+                    out[c] = if kind == 1 { f32::from(v) / 32767.0 } else { f32::from(v) };
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether vertices go through the chip's built-in fixed-function transform (the
+    /// low two bits of the execution mode are 0) rather than a program the game uploaded.
+    fn fixed_function(&self) -> bool {
+        self.exec_mode & 3 != 1 && self.exec_mode & 3 != 2 && self.vp.program.iter().all(|w| w.iter().all(|&x| x == 0))
+    }
+
+    /// The fixed-function path for one vertex: transform the position by the composite
+    /// matrix, pass the colour (white if the game gave none) and texture coordinates
+    /// through. Lighting is not modelled yet, so lit surfaces come out at full brightness.
+    fn fixed_function_vertex(&self, inputs: &[Vec4; 16]) -> crate::vsh::Output {
+        let p = inputs[0];
+        let m = &self.composite;
+        let row = |r: usize| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3] * p[3];
+        let mut out = crate::vsh::Output::default();
+        out.o[0] = [row(0), row(1), row(2), row(3)];
+        out.o[3] = if self.array_format[3] & 0xF0 != 0 { inputs[3] } else { [1.0, 1.0, 1.0, 1.0] };
+        out.o[9] = inputs[9];
+        out
+    }
+
+    /// Reads texel (u, v) of the bound texture as RGBA floats, or `None` when no texture
+    /// is set up or its format isn't supported yet.
+    fn sample(&self, mem: &dyn GuestMemory, u: f32, v: f32) -> Option<[f32; 4]> {
+        let format = self.texture_format;
+        let colour = (format >> 8) & 0xFF;
+        let (log_u, log_v) = ((format >> 20) & 0xF, (format >> 24) & 0xF);
+        let (width, height, swizzled) = match colour {
+            0x00 | 0x02..=0x07 | 0x0B | 0x19 => (1u32 << log_u, 1u32 << log_v, true),
+            0x10 | 0x11 | 0x12 | 0x1E => (self.texture_rect >> 16, self.texture_rect & 0xFFFF, false),
+            _ => return None,
+        };
+        if width == 0 || height == 0 || self.texture_offset == 0 {
+            return None;
+        }
+        let x = ((u * width as f32).floor() as i64).rem_euclid(i64::from(width)) as u32;
+        let y = ((v * height as f32).floor() as i64).rem_euclid(i64::from(height)) as u32;
+        let bpp = match colour {
+            0x00 | 0x19 => 1,
+            0x06 | 0x07 | 0x12 | 0x1E => 4,
+            _ => 2,
+        };
+        let index = if swizzled { morton(x, y, width, height) } else { y * (self.texture_control1 >> 16).max(width * bpp) / bpp + x };
+        let at = RAM_WINDOW.wrapping_add(self.texture_dma_base).wrapping_add(self.texture_offset).wrapping_add(index * bpp);
+        let mut raw = [0u8; 4];
+        mem.read(at, &mut raw[..bpp as usize]);
+        let rgba = match colour {
+            0x06 | 0x12 => [raw[2], raw[1], raw[0], raw[3]],
+            0x07 | 0x1E => [raw[2], raw[1], raw[0], 255],
+            0x05 | 0x11 => decode_pixel(ColorFormat::R5G6B5, &raw),
+            0x03 => decode_pixel(ColorFormat::X1R5G5B5, &raw),
+            0x00 | 0x19 => [raw[0], raw[0], raw[0], 255],
+            _ => return None,
+        };
+        Some(rgba.map(|c| f32::from(c) / 255.0))
+    }
+
+    /// Draws `count` vertices starting at `start` as the current primitive type.
+    fn draw(&mut self, mem: &mut dyn GuestMemory, start: u32, count: u32) {
+        if self.primitive == 0 {
+            return;
+        }
+        let outputs: Vec<crate::vsh::Output> = (0..count)
+            .map(|i| {
+                let mut inputs = [[0.0f32; 4]; 16];
+                for (a, slot) in inputs.iter_mut().enumerate() {
+                    *slot = self.fetch(mem, a, start + i);
+                }
+                if self.fixed_function() {
+                    self.fixed_function_vertex(&inputs)
+                } else {
+                    self.vp.run(&inputs)
+                }
+            })
+            .collect();
+        if self.first_draw.is_none() {
+            self.methods_before_first_draw = self.recent_methods.iter().copied().collect();
+        }
+        if self.first_draw.is_none() {
+            let arrays: Vec<String> = (0..16).filter(|&a| self.array_format[a] & 0xF0 != 0).map(|a| format!("v{a}: offset {:#x} format {:#x}", self.array_offset[a], self.array_format[a])).collect();
+            let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| format!("{:08x} {:08x} {:08x} {:08x}", w[0], w[1], w[2], w[3])).collect();
+            self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])));
+        }
+        let triangles: Vec<[usize; 3]> = match self.primitive {
+            5 => (0..outputs.len() / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect(),
+            6 => (0..outputs.len().saturating_sub(2)).map(|t| if t % 2 == 0 { [t, t + 1, t + 2] } else { [t + 1, t, t + 2] }).collect(),
+            7 => (1..outputs.len().saturating_sub(1)).map(|t| [0, t, t + 1]).collect(),
+            8 => (0..outputs.len() / 4).flat_map(|q| [[4 * q, 4 * q + 1, 4 * q + 2], [4 * q, 4 * q + 2, 4 * q + 3]]).collect(),
+            9 => (0..outputs.len().saturating_sub(3) / 2 + usize::from(outputs.len() >= 4)).flat_map(|q| [[2 * q, 2 * q + 1, 2 * q + 3], [2 * q, 2 * q + 3, 2 * q + 2]]).filter(|t| t.iter().all(|&i| i < outputs.len())).collect(),
+            _ => Vec::new(), // points and lines come later
+        };
+        for t in triangles {
+            self.triangle(mem, [outputs[t[0]], outputs[t[1]], outputs[t[2]]]);
+        }
+    }
+
+    /// Fills one triangle with its interpolated diffuse colour.
+    ///
+    /// The vertex program already applied the viewport (Direct3D's programs do it with
+    /// the reserved constants), so after dividing by w the position is in pixels.
+    fn triangle(&mut self, mem: &mut dyn GuestMemory, v: [crate::vsh::Output; 3]) {
+        if self.pitch == 0 || v.iter().any(|o| o.o[0][3] <= 0.0) {
+            self.triangles_skipped += 1;
+            return;
+        }
+        let p: [(f32, f32); 3] = std::array::from_fn(|i| (v[i].o[0][0] / v[i].o[0][3], v[i].o[0][1] / v[i].o[0][3]));
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
+        let (width, height) = self.size();
+        if area == 0.0 || !area.is_finite() || width == 0 || height == 0 {
+            self.triangles_skipped += 1;
+            return;
+        }
+        let min_x = p.iter().map(|q| q.0).fold(f32::MAX, f32::min).floor().max(0.0) as i64;
+        let max_x = p.iter().map(|q| q.0).fold(f32::MIN, f32::max).ceil().min(width as f32 - 1.0) as i64;
+        let min_y = p.iter().map(|q| q.1).fold(f32::MAX, f32::min).floor().max(0.0) as i64;
+        let max_y = p.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil().min(height as f32 - 1.0) as i64;
+        if min_x > max_x || min_y > max_y {
+            self.triangles_skipped += 1;
+            return;
+        }
+        self.triangles_drawn += 1;
+        let format = self.color_format();
+        let bpp = format.bytes_per_pixel();
+        let base = RAM_WINDOW.wrapping_add(self.color_offset);
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let w0 = ((p[1].0 - px) * (p[2].1 - py) - (p[2].0 - px) * (p[1].1 - py)) / area;
+                let w1 = ((p[2].0 - px) * (p[0].1 - py) - (p[0].0 - px) * (p[2].1 - py)) / area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let mut rgba = [0.0f32; 4];
+                for (c, channel) in rgba.iter_mut().enumerate() {
+                    *channel = w0 * v[0].o[3][c] + w1 * v[1].o[3][c] + w2 * v[2].o[3][c];
+                }
+                let uv = [(w0 * v[0].o[9][0] + w1 * v[1].o[9][0] + w2 * v[2].o[9][0]), (w0 * v[0].o[9][1] + w1 * v[1].o[9][1] + w2 * v[2].o[9][1])];
+                if let Some(t) = self.sample(&*mem, uv[0], uv[1]) {
+                    for c in 0..4 {
+                        rgba[c] *= t[c];
+                    }
+                }
+                let to8 = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                let argb = (to8(rgba[3]) << 24) | (to8(rgba[0]) << 16) | (to8(rgba[1]) << 8) | to8(rgba[2]);
+                let pixel = encode_pixel(format, argb);
+                mem.write(base.wrapping_add(y as u32 * self.pitch + x as u32 * bpp), &pixel[..bpp as usize]);
+            }
+        }
     }
 
     /// `CLEAR_SURFACE`: fills the clear rectangle of the colour surface when
@@ -192,6 +472,19 @@ impl Kelvin {
         }
         Some(Frame { width, height, rgba })
     }
+}
+
+/// Position of texel (x, y) in a swizzled texture: the bits of x and y are interleaved
+/// (x in the even bits, y in the odd bits) for as many bits as the *smaller* side has,
+/// and the remaining bits of the longer side are appended on top.
+fn morton(x: u32, y: u32, width: u32, height: u32) -> u32 {
+    let bits = width.trailing_zeros().min(height.trailing_zeros());
+    let mut index = 0;
+    for b in 0..bits {
+        index |= ((x >> b) & 1) << (2 * b);
+        index |= ((y >> b) & 1) << (2 * b + 1);
+    }
+    index | if width > height { (x >> bits) << (2 * bits) } else { (y >> bits) << (2 * bits) }
 }
 
 /// Packs an ARGB colour (as the clear-colour register holds it) into a surface pixel.
@@ -283,6 +576,17 @@ mod tests {
         k.method(&mut mem, SET_SEMAPHORE_OFFSET, 0x2000);
         k.method(&mut mem, BACK_END_WRITE_SEMAPHORE_RELEASE, 0xABCD);
         assert_eq!(mem.read_u32(RAM_WINDOW + 0x2000), Some(0xABCD));
+    }
+
+    #[test]
+    fn swizzled_texels_interleave_x_and_y_bits() {
+        assert_eq!(morton(0, 0, 4, 4), 0);
+        assert_eq!(morton(1, 0, 4, 4), 1);
+        assert_eq!(morton(0, 1, 4, 4), 2);
+        assert_eq!(morton(3, 3, 4, 4), 15);
+        assert_eq!(morton(2, 0, 4, 4), 4);
+        // a wide texture: the extra high bits of x go on top
+        assert_eq!(morton(4, 0, 8, 2), 8);
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub mod rtl;
 pub mod shared;
 pub mod threads;
 pub mod vm;
+pub mod vsh;
 pub mod waits;
 
 pub use kernel::{Kernel, Outcome};
