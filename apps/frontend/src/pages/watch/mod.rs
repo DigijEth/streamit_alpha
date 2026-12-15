@@ -359,8 +359,12 @@ pub fn WatchPage(session_id: String) -> Element {
                 // window/present-thread half (`NativePlayer::attach`) stays
                 // on this task, cheap and synchronous exactly like the old
                 // mpv `Mpv::with_initializer` call was.
-                let open_result =
-                    tokio::task::spawn_blocking(move || Player::open(&stream_url, auth_header)).await;
+                let base_url = client.base_url().to_string();
+                let direct_play = active_session.direct_play;
+                let open_result = tokio::task::spawn_blocking(move || {
+                    open_player(stream_url, auth_header, &base_url, direct_play)
+                })
+                .await;
 
                 let opened_player = match open_result {
                     Ok(Ok(opened_player)) => opened_player,
@@ -1217,6 +1221,51 @@ fn track_label(track: &TrackInfo) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn log_desktop_player_error(msg: &str) {
     eprintln!("{msg}");
+}
+
+/// Opens the player for a session. With the experimental "Use HTTP/3 for
+/// video" setting on and a direct-play stream, it first tries the server's
+/// HTTP/3 listener (StreamIt fetches the bytes over QUIC and FFmpeg reads
+/// them through `media_h3::RangeReader`); anything that goes wrong there
+/// falls back to the normal HTTPS open, so the setting can only ever add a
+/// path, never lose playback. Blocking.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_player(
+    stream_url: String,
+    auth_header: Option<String>,
+    base_url: &str,
+    direct_play: bool,
+) -> Result<Player, streamit_media_player::PlayerError> {
+    if direct_play && crate::client_prefs::load().http3_experimental {
+        match open_over_http3(&stream_url, auth_header.as_deref(), base_url) {
+            Ok(player) => return Ok(player),
+            Err(err) => log_desktop_player_error(&format!("streamit: HTTP/3 unavailable ({err}); using HTTPS")),
+        }
+    }
+    Player::open(&stream_url, auth_header)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_over_http3(stream_url: &str, auth_header: Option<&str>, base_url: &str) -> Result<Player, String> {
+    use std::sync::Arc;
+    let target = media_h3::Target::parse(stream_url).map_err(|e| e.to_string())?;
+    // The same pinned certificate check as HTTPS, keyed by the server's base URL.
+    let tls = client_api::pinned_rustls_config(base_url).ok_or("no pinned TLS config for this server")?;
+    let conn = Arc::new(
+        media_h3::H3Connection::connect(&target.host, target.port, tls, std::time::Duration::from_secs(2))
+            .map_err(|e| e.to_string())?,
+    );
+    let headers = auth_header
+        .and_then(|h| h.split_once(':'))
+        .map(|(name, value)| vec![(name.trim().to_ascii_lowercase(), value.trim().to_string())])
+        .unwrap_or_default();
+    let mut reader = conn.reader(&target.path, headers);
+    // A quick request first, so a server without HTTP/3 (or a refusal)
+    // fails here, before FFmpeg gets involved.
+    reader.len().map_err(|e| e.to_string())?;
+    let name = target.path.rsplit('/').next().unwrap_or("media").split('?').next().unwrap_or("media").to_string();
+    Player::open_source(streamit_media_player::Source::Stream { stream: Box::new(reader), name })
+        .map_err(|e| e.to_string())
 }
 
 /// `mm:ss`, switching to `hh:mm:ss` once the value reaches an hour — matches

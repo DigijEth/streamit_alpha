@@ -103,6 +103,30 @@ pub fn ClientSettingsPage() -> Element {
             }
 
             section { class: "cs-section",
+                h2 { "Network" }
+                label { class: "cs-toggle",
+                    input {
+                        r#type: "checkbox",
+                        checked: prefs.read().http3_experimental,
+                        onchange: move |evt| {
+                            let mut next = prefs.read().clone();
+                            next.http3_experimental = evt.checked();
+                            match client_prefs::save(&next) {
+                                Ok(()) => { prefs.set(next); save_error.set(None); }
+                                Err(err) => save_error.set(Some(err)),
+                            }
+                        },
+                    }
+                    span { "Use HTTP/3 for video (experimental)" }
+                }
+                p { class: "cs-hint",
+                    "Streams video over QUIC when the server has HTTP/3 turned on, which copes better with "
+                    "Wi-Fi and internet connections that lose packets. If it can't connect, playback uses "
+                    "HTTPS as usual. Applies to direct play; transcoded video always uses HTTPS."
+                }
+            }
+
+            section { class: "cs-section",
 
                 h2 { "Games" }
 

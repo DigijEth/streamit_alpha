@@ -56,5 +56,5 @@ pub use error::{ApiError, ApiResult};
 /// transport — see [`pinned_tls`]'s module docs. Native only; the browser
 /// build has no socket to pin.
 #[cfg(not(target_arch = "wasm32"))]
-pub use pinned_tls::{forget as forget_pinned_transport, last_mismatch, newly_pinned, use_pin_store};
+pub use pinned_tls::{forget as forget_pinned_transport, last_mismatch, newly_pinned, pinned_rustls_config, use_pin_store};
 pub use items::ListItemsParams;

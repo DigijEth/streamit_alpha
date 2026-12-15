@@ -35,13 +35,12 @@ pub enum PlayerError {
 const AV_TIME_BASE_Q_DEN: f64 = 1_000_000.0;
 
 pub fn run(
-    url: String,
-    http_headers: Option<String>,
+    source: crate::Source,
     commands: Receiver<Command>,
     state: Arc<SharedState>,
     ready: ReadySender<Result<SessionInfo, PlayerError>>,
 ) {
-    match run_inner(&url, http_headers, &commands, &state, &ready) {
+    match run_inner(source, &commands, &state, &ready) {
         Ok(()) => {}
         Err(err) => {
             // `run_inner` only reaches here for errors that happen *after*
@@ -57,8 +56,7 @@ pub fn run(
 }
 
 fn run_inner(
-    url: &str,
-    http_headers: Option<String>,
+    source: crate::Source,
     commands: &Receiver<Command>,
     state: &Arc<SharedState>,
     ready: &ReadySender<Result<SessionInfo, PlayerError>>,
@@ -69,26 +67,35 @@ fn run_inner(
         return Err(err);
     }
 
-    let mut options = ffmpeg::Dictionary::new();
-    if let Some(headers) = &http_headers {
-        // libavformat's HTTP protocol wants headers newline-terminated,
-        // one per line — matches the wasm32 player's single
-        // `Authorization: Bearer <token>` header, extended here in case a
-        // future caller ever needs to pass more than one.
-        let mut value = headers.clone();
-        if !value.ends_with("\r\n") {
-            value.push_str("\r\n");
+    let opened = match source {
+        crate::Source::Url { url, http_headers } => {
+            let mut options = ffmpeg::Dictionary::new();
+            if let Some(headers) = &http_headers {
+                // libavformat's HTTP protocol wants headers newline-terminated,
+                // one per line — matches the wasm32 player's single
+                // `Authorization: Bearer <token>` header, extended here in case a
+                // future caller ever needs to pass more than one.
+                let mut value = headers.clone();
+                if !value.ends_with("\r\n") {
+                    value.push_str("\r\n");
+                }
+                options.set("headers", &value);
+            }
+            // Let libavformat retry transient network hiccups instead of failing
+            // the whole session on one dropped packet — a home LAN/Wi-Fi stream is
+            // exactly the kind of link this matters for.
+            options.set("reconnect", "1");
+            options.set("reconnect_streamed", "1");
+            options.set("reconnect_delay_max", "5");
+            ffmpeg::format::input_with_dictionary(&url, options)
         }
-        options.set("headers", &value);
-    }
-    // Let libavformat retry transient network hiccups instead of failing
-    // the whole session on one dropped packet — a home LAN/Wi-Fi stream is
-    // exactly the kind of link this matters for.
-    options.set("reconnect", "1");
-    options.set("reconnect_streamed", "1");
-    options.set("reconnect_delay_max", "5");
+        // StreamIt reads the bytes (e.g. over HTTP/3) and FFmpeg demuxes
+        // them through a custom AVIOContext.
+        crate::Source::Stream { stream, name } => ffmpeg::format::context::StreamIo::from_read_seek(stream)
+            .and_then(|io| ffmpeg::format::input_from_stream(io, Some(&name), None)),
+    };
 
-    let mut ictx = match ffmpeg::format::input_with_dictionary(&url, options) {
+    let mut ictx = match opened {
         Ok(ictx) => ictx,
         Err(err) => {
             let err = PlayerError::Ffmpeg(err);

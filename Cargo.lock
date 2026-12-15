@@ -1105,6 +1105,7 @@ dependencies = [
  "gloo-net",
  "js-sys",
  "reqwest 0.12.28",
+ "rustls 0.23.43",
  "serde",
  "serde_json",
  "streamit-secure-transport",
@@ -2860,6 +2861,7 @@ dependencies = [
  "libretro-host",
  "local-games",
  "mdns-sd 0.13.11",
+ "media-h3",
  "open",
  "openxr",
  "ps-remote-play",
@@ -4857,6 +4859,27 @@ dependencies = [
  "tracing",
  "transcode",
  "uuid",
+]
+
+[[package]]
+name = "media-h3"
+version = "0.6.0"
+dependencies = [
+ "axum 0.7.9",
+ "bytes",
+ "h3",
+ "h3-quinn",
+ "http 1.5.0",
+ "quinn",
+ "rustls 0.23.43",
+ "rustls-pemfile 2.2.0",
+ "server",
+ "streamit-media-player",
+ "streamit-secure-transport",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tower-http 0.5.2",
 ]
 
 [[package]]

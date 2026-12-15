@@ -40,6 +40,21 @@ use crossbeam_channel::{unbounded, Sender};
 
 pub use decode::PlayerError;
 
+/// A seekable byte stream the player can read media from instead of a URL.
+pub trait MediaStream: std::io::Read + std::io::Seek + Send {}
+impl<T: std::io::Read + std::io::Seek + Send> MediaStream for T {}
+
+/// Where a [`Player`] reads its media from.
+pub enum Source {
+    /// A URL FFmpeg fetches itself (direct play over HTTPS, or an HLS
+    /// playlist), with optional extra HTTP headers.
+    Url { url: String, http_headers: Option<String> },
+    /// A stream StreamIt reads for FFmpeg, e.g. media fetched over HTTP/3
+    /// (FFmpeg's own HTTP is HTTP/1.1 only). `name` is a hint for format
+    /// probing, such as the file name.
+    Stream { stream: Box<dyn MediaStream>, name: String },
+}
+
 /// Everything the decode thread learns about the input before steady-state
 /// playback starts, handed back through the same ready-channel `Player::open`
 /// already blocks on — avoids a second round trip (or a lock the UI thread
@@ -202,17 +217,21 @@ impl Player {
     /// `"Authorization: Bearer <token>\r\n"`) — this is how the auth token
     /// reaches the server, no blob-URL workaround needed.
     pub fn open(url: &str, http_headers: Option<String>) -> Result<Self, PlayerError> {
+        Self::open_source(Source::Url { url: url.to_string(), http_headers })
+    }
+
+    /// Like [`Player::open`], from any [`Source`].
+    pub fn open_source(source: Source) -> Result<Self, PlayerError> {
         let (tx, rx) = unbounded();
         let state = Arc::new(SharedState::new());
 
-        let thread_url = url.to_string();
         let thread_state = state.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
         let decode_thread = std::thread::Builder::new()
             .name("streamit-media-player-decode".into())
             .spawn(move || {
-                decode::run(thread_url, http_headers, rx, thread_state, ready_tx);
+                decode::run(source, rx, thread_state, ready_tx);
             })
             .map_err(|err| PlayerError::Other(format!("couldn't start decode thread: {err}")))?;
 

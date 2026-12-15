@@ -143,6 +143,11 @@ pub struct ClientPrefs {
     /// launcher on a handheld.
     #[serde(default)]
     pub local_game_library: bool,
+    /// **Experimental.** Stream direct-play video over HTTP/3 (QUIC) when
+    /// the server offers it (its `server.http3` option), falling back to
+    /// HTTPS whenever QUIC can't connect. Off by default.
+    #[serde(default)]
+    pub http3_experimental: bool,
     /// This install's own preferences — "my settings" on the settings page.
     pub global: StreamingPrefs,
     /// Per-title overrides, keyed by `MediaItem` UUID rendered as a string

@@ -22,6 +22,13 @@ This repository builds two apps, and each entry says which one it affects:
   `quinn` and `h3` with StreamIt's own bridge into the axum app (request
   bodies up to 16 MB, responses streamed). Tested with a real HTTP/3 round
   trip on loopback.
+- **Client:** **Use HTTP/3 for video (experimental)** in Settings › Network. With it on
+  and the server's HTTP/3 enabled, direct-play video streams over QUIC:
+  StreamIt fetches the bytes with HTTP/3 range requests (new `media-h3` crate,
+  same pinned certificate check as HTTPS) and the player reads them through
+  a custom FFmpeg I/O context (`Source::Stream`). Any failure falls back to
+  HTTPS. Tested end to end: a video whose index sits at the end of the file
+  opens in the player over HTTP/3.
 - **Client:** `crates/ps-remote-play`, StreamIt's own PlayStation Remote Play
   client (PS4/PS5), started. Step 1 of 7 is in: the stream key agreement
   (ECDH P-256/P-521 with signed keys), the per-direction key schedule, and
@@ -44,12 +51,12 @@ This repository builds two apps, and each entry says which one it affects:
   sign-in passcode, session ready, rest mode, resync on a garbled stream).
   Tested end to end against a simulated console on loopback.
 - **Client:** `ps-remote-play` pairing (`/sess/rgst`): the PIN route (the
-  8-digit code from Settings âº System âº Remote Play âº Pair Device, plus
+  8-digit code from Settings Ã¢ÂÂº System Ã¢ÂÂº Remote Play Ã¢ÂÂº Pair Device, plus
   the PSN account id) and the account route, and the pairing record it
   returns. `cargo run -p ps-remote-play --example pair -- <console ip> <PIN>
   <account id>` pairs and saves the record to the user's own config folder;
   nothing about a user's console is stored in the app.
-- **Client:** **Channels › Settings › PlayStation Remote Play**: finds PS5 and PS4
+- **Client:** **Channels âº Settings âº PlayStation Remote Play**: finds PS5 and PS4
   consoles on every network this PC is on (each network's own broadcast
   address, so a VPN adapter can't swallow the search) and pairs with one:
   the PIN from the console, and the account from **Sign in with PlayStation**
@@ -144,7 +151,7 @@ This repository builds two apps, and each entry says which one it affects:
   without the flag are still reached over HTTP.
 - **Server:** The tray's "Open Web UI" link uses `https://`.
 - **Client:** Core downloads run in the background, so the window no longer freezes while
-  a core installs. The button reads "Downloading core bundleÃ¢ÂÂ¦" when a stable
+  a core installs. The button reads "Downloading core bundleÃÂ¢ÃÂÃÂ¦" when a stable
   install needs the one-time bundle download.
 - **Client:** macOS installs cores from nightly builds only, since libretro publishes no
   stable core bundle for macOS; the installer says so instead of offering a

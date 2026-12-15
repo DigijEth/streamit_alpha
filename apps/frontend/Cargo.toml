@@ -79,6 +79,8 @@ mdns-sd = "0.13"
 dirs = "5"
 # StreamIt's own PlayStation Remote Play client (pairing, sign-in, streaming).
 ps-remote-play = { path = "../../crates/ps-remote-play" }
+# Experimental: direct-play video over HTTP/3 (the "Use HTTP/3" setting).
+media-h3 = { path = "../../crates/media-h3" }
 # The ROM library page (`pages/rom_library`). These are three crates of the
 # emulation plugin's own workspace (`streamit-emulation`, a sibling checkout),
 # taken directly rather than through that workspace's `streamit-emulation`

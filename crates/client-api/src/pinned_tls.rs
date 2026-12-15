@@ -174,6 +174,17 @@ pub fn client_for(base_url: &str) -> Client {
     }
 }
 
+/// The pinned rustls config for `base_url`, for transports other than this
+/// crate's HTTP client — the player's experimental HTTP/3 media path. Same
+/// pin store and verifier, so a server trusted over HTTPS is trusted here
+/// and a changed certificate is refused here too. `None` when no pin store
+/// is configured or it can't be read.
+pub fn pinned_rustls_config(base_url: &str) -> Option<rustls::ClientConfig> {
+    let store_path = PIN_STORE_PATH.get()?.clone();
+    let pins = PinStore::load(store_path).ok()?.shared();
+    client_config_for(&server_id_for(base_url), pins).ok().map(|(config, _)| config)
+}
+
 fn build_pinned(store_path: PathBuf, server_id: &str) -> Result<PinnedTransport, String> {
     let pins = PinStore::load(store_path)
         .map_err(|err| err.to_string())?
