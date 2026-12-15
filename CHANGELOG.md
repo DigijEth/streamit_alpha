@@ -19,6 +19,12 @@ This repository builds two apps, and each entry says which one it affects:
   user owns on a Windows PC, powering a future Xbox channel. Covers scope,
   crates, the two run modes (server does everything; server and client split
   by upscaling) and the build phases. Design only; no code yet.
+- **Server:** `crates/xbcl-common`, the shared foundation of the Xbox compatibility
+  layer, now multi-console (original Xbox, 360, One/Series; `docs/XBCL_DESIGN.md`
+  updated to match). First pieces: console detection from a game's first bytes
+  or folder, an NT-style kernel handle table, and a file-system overlay that
+  keeps the game folder read-only (writes go to a separate folder), plus the
+  `Core` interface each console core implements. 17 tests.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

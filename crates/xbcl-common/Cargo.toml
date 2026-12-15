@@ -1,0 +1,11 @@
+[package]
+name = "xbcl-common"
+version.workspace = true
+edition.workspace = true
+description = "XBCL shared foundation: console detection, kernel handle table, file-system overlay and the core interface"
+
+[dependencies]
+thiserror = "1"
+
+[dev-dependencies]
+tempfile = "3"
