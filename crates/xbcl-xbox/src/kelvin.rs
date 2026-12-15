@@ -149,10 +149,9 @@ pub struct Kelvin {
     zeta_pitch: u32,
     composite: [f32; 16],
     exec_mode: u32,
-    texture_offset: u32,
-    texture_format: u32,
-    texture_control1: u32,
-    texture_rect: u32,
+    /// Per texture stage: offset, format, pitch/control1, image rect.
+    tex: [[u32; 4]; 4],
+    pub comb: crate::combiner::Combiner,
     texture_dma_base: u32,
     dma_a_handle: u32,
     dma_b_handle: u32,
@@ -277,10 +276,27 @@ impl Kelvin {
             SET_BLEND_FUNC_DFACTOR => self.blend_dst = data,
             SET_DEPTH_FUNC => self.depth_func = data,
             SET_DEPTH_MASK => self.depth_write = data != 0,
-            SET_TEXTURE_OFFSET => self.texture_offset = data,
-            SET_TEXTURE_FORMAT => self.texture_format = data,
-            SET_TEXTURE_CONTROL1 => self.texture_control1 = data,
-            SET_TEXTURE_IMAGE_RECT => self.texture_rect = data,
+            m if (0x1B00..0x1C00).contains(&m) => {
+                // Four texture stages, 0x40 apart: offset +0, format +4, control1 +0x10, rect +0x1C.
+                let (stage, reg) = (((m - 0x1B00) / 0x40) as usize, (m - 0x1B00) % 0x40);
+                match reg {
+                    0x00 => self.tex[stage][0] = data,
+                    0x04 => self.tex[stage][1] = data,
+                    0x10 => self.tex[stage][2] = data,
+                    0x1C => self.tex[stage][3] = data,
+                    _ => *self.ignored.entry(method).or_insert(0) += 1,
+                }
+            }
+            // The combiner programs: per-stage words, eight stages each (see `combiner`).
+            m if (0x260..0x280).contains(&m) => self.comb.alpha_icw[((m - 0x260) / 4) as usize] = data,
+            m if (0xA60..0xA80).contains(&m) => self.comb.factor0[((m - 0xA60) / 4) as usize] = data,
+            m if (0xA80..0xAA0).contains(&m) => self.comb.factor1[((m - 0xA80) / 4) as usize] = data,
+            m if (0xAA0..0xAC0).contains(&m) => self.comb.alpha_ocw[((m - 0xAA0) / 4) as usize] = data,
+            m if (0xAC0..0xAE0).contains(&m) => self.comb.color_icw[((m - 0xAC0) / 4) as usize] = data,
+            m if (0x1E40..0x1E60).contains(&m) => self.comb.color_ocw[((m - 0x1E40) / 4) as usize] = data,
+            0x288 => self.comb.final_cw0 = data,
+            0x28C => self.comb.final_cw1 = data,
+            0x1E60 => self.comb.stages = (data & 0xF) as usize,
             m if (SET_COMPOSITE_MATRIX..SET_COMPOSITE_MATRIX + 64).contains(&m) => self.composite[((m - SET_COMPOSITE_MATRIX) / 4) as usize] = f32::from_bits(data),
             SET_CONTEXT_DMA_VERTEX_A => self.dma_a_handle = data,
             SET_CONTEXT_DMA_VERTEX_B => self.dma_b_handle = data,
@@ -370,26 +386,26 @@ impl Kelvin {
 
     /// Reads texel (u, v) of the bound texture as RGBA floats, or `None` when no texture
     /// is set up or its format isn't supported yet.
-    fn sample(&self, mem: &dyn GuestMemory, u: f32, v: f32) -> Option<[f32; 4]> {
-        let format = self.texture_format;
+    fn sample(&self, mem: &dyn GuestMemory, stage: usize, u: f32, v: f32) -> Option<[f32; 4]> {
+        let [texture_offset, format, texture_control1, texture_rect] = self.tex[stage];
         let colour = (format >> 8) & 0xFF;
         let (log_u, log_v) = ((format >> 20) & 0xF, (format >> 24) & 0xF);
         let (width, height, swizzled) = match colour {
             0x00 | 0x02..=0x07 | 0x0B | 0x19 => (1u32 << log_u, 1u32 << log_v, true),
-            0x10 | 0x11 | 0x12 | 0x1E => (self.texture_rect >> 16, self.texture_rect & 0xFFFF, false),
+            0x10 | 0x11 | 0x12 | 0x1E => (texture_rect >> 16, texture_rect & 0xFFFF, false),
             // Block-compressed: 4x4 texel blocks, laid out row by row (not swizzled).
             0x0C | 0x0E | 0x0F => {
                 let (w, h) = (1u32 << log_u, 1u32 << log_v);
                 let (x, y) = (((u * w as f32).floor() as i64).rem_euclid(i64::from(w)) as u32, ((v * h as f32).floor() as i64).rem_euclid(i64::from(h)) as u32);
                 let block_bytes = if colour == 0x0C { 8 } else { 16 };
-                let at = RAM_WINDOW.wrapping_add(self.texture_dma_base).wrapping_add(self.texture_offset).wrapping_add(((y / 4) * (w / 4).max(1) + x / 4) * block_bytes);
+                let at = RAM_WINDOW.wrapping_add(self.texture_dma_base).wrapping_add(texture_offset).wrapping_add(((y / 4) * (w / 4).max(1) + x / 4) * block_bytes);
                 let mut block = [0u8; 16];
                 mem.read(at, &mut block[..block_bytes as usize]);
                 return Some(decode_block_texel(colour, &block, x % 4, y % 4));
             }
             _ => return None,
         };
-        if width == 0 || height == 0 || self.texture_offset == 0 {
+        if width == 0 || height == 0 || texture_offset == 0 {
             return None;
         }
         let x = ((u * width as f32).floor() as i64).rem_euclid(i64::from(width)) as u32;
@@ -399,8 +415,8 @@ impl Kelvin {
             0x06 | 0x07 | 0x12 | 0x1E => 4,
             _ => 2,
         };
-        let index = if swizzled { morton(x, y, width, height) } else { y * (self.texture_control1 >> 16).max(width * bpp) / bpp + x };
-        let at = RAM_WINDOW.wrapping_add(self.texture_dma_base).wrapping_add(self.texture_offset).wrapping_add(index * bpp);
+        let index = if swizzled { morton(x, y, width, height) } else { y * (texture_control1 >> 16).max(width * bpp) / bpp + x };
+        let at = RAM_WINDOW.wrapping_add(self.texture_dma_base).wrapping_add(texture_offset).wrapping_add(index * bpp);
         let mut raw = [0u8; 4];
         mem.read(at, &mut raw[..bpp as usize]);
         let rgba = match colour {
@@ -453,7 +469,7 @@ impl Kelvin {
             let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| crate::vsh::describe(w)).collect();
             let v0 = self.fetch(mem, 0, start);
             let extra0 = format!(" dma A handle {:#x} base {:#x}, B handle {:#x} base {:#x}, v0[0]={:?}", self.dma_a_handle, self.dma_a_base, self.dma_b_handle, self.dma_b_base, v0);
-            let extra = format!(" c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
+            let extra = format!(" combiners {:x?}; c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", self.comb, &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
             self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])) + &extra + &extra0);
         }
         self.pending.extend(outputs);
@@ -551,12 +567,16 @@ impl Kelvin {
                         }
                     }
                 }
-                let mut rgba = [0.0f32; 4];
-                for (c, channel) in rgba.iter_mut().enumerate() {
-                    *channel = w0 * v[0].o[3][c] + w1 * v[1].o[3][c] + w2 * v[2].o[3][c];
-                }
-                let uv = [(w0 * v[0].o[9][0] + w1 * v[1].o[9][0] + w2 * v[2].o[9][0]), (w0 * v[0].o[9][1] + w1 * v[1].o[9][1] + w2 * v[2].o[9][1])];
-                if let Some(t) = self.sample(&*mem, uv[0], uv[1]) {
+                let lerp = |reg: usize| -> [f32; 4] { std::array::from_fn(|c| w0 * v[0].o[reg][c] + w1 * v[1].o[reg][c] + w2 * v[2].o[reg][c]) };
+                let mut rgba = lerp(3);
+                if self.comb.is_programmed() {
+                    // The register combiners mix the vertex colours and every bound texture.
+                    let tex: [[f32; 4]; 4] = std::array::from_fn(|i| {
+                        let uv = lerp(9 + i);
+                        self.sample(&*mem, i, uv[0], uv[1]).unwrap_or([1.0, 1.0, 1.0, 1.0])
+                    });
+                    rgba = self.comb.run(&crate::combiner::Inputs { diffuse: lerp(3), specular: lerp(4), fog: [0.0; 4], tex });
+                } else if let Some(t) = self.sample(&*mem, 0, lerp(9)[0], lerp(9)[1]) {
                     for c in 0..4 {
                         rgba[c] *= t[c];
                     }

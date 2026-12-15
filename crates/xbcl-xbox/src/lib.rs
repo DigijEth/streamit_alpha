@@ -22,6 +22,7 @@
 //! The runner that loads a game and calls into this is not written yet.
 
 pub mod exports;
+pub mod combiner;
 pub mod crypto;
 pub mod dispatch;
 pub mod files;
