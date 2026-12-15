@@ -22,6 +22,10 @@ This repository builds two apps, and each entry says which one it affects:
   protocol specification (Apache-2.0); no chiaki code. Sony's fixed protocol
   values are not shipped: the user supplies them. 22 tests, against NIST
   SP 800-38A and RFC 4231 vectors and the spec's rules.
+- **Client:** `ps-remote-play` step 2: finding PS5 and PS4 consoles on the
+  network (`SRCH` on UDP 9302 / 987, awake or rest mode, name, id and
+  firmware) and waking one from rest mode (`WAKEUP`). `cargo run -p
+  ps-remote-play --example discover` lists the consoles on this network.
 - **Client:** **Channels** page (top nav, desktop). The first channel is
   **PlayStation Plus**: StreamIt opens Sony's PlayStation Plus app to stream
   PS Plus games from Sony's cloud. At startup it checks for

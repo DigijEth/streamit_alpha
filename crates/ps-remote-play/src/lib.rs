@@ -20,12 +20,15 @@
 //!
 //! - [`primitives`]: the protocol's arithmetic (`iv_add`, `sha256_fold`), its
 //!   16-byte-IV GMAC, and the AES modes it uses.
+//! - [`discovery`]: finding consoles on the LAN (`SRCH`) and waking one
+//!   from rest mode (`WAKEUP`), for PS5 and PS4.
 //! - [`control`]: the encrypted HTTP header fields of session control
 //!   (spec §2.1) and the streaminfo cipher (§4.3).
 //! - [`stream`]: ephemeral ECDH, the per-direction key schedule and the
 //!   per-packet encrypt-then-MAC of the Takion stream (spec §5).
 
 pub mod control;
+pub mod discovery;
 pub mod primitives;
 pub mod stream;
 
@@ -44,4 +47,8 @@ pub enum Error {
     BadBase64,
     #[error("not a valid machine GUID (expected 32 hex digits)")]
     BadMachineGuid,
+    #[error("not a valid registration key (expected 8 hex digits)")]
+    BadRegistKey,
+    #[error("network error: {0}")]
+    Io(String),
 }
