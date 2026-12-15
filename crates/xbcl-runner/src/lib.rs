@@ -24,6 +24,7 @@
 pub const ADDRESS_CLASH: &str = "couldn't reserve the game's own address range";
 
 pub mod mmio;
+pub mod png;
 pub mod stubs;
 
 #[cfg(all(windows, target_arch = "x86"))]
@@ -36,6 +37,6 @@ pub use run::run_xbe;
 
 /// Not a 32-bit Windows build: say so instead of pretending.
 #[cfg(not(all(windows, target_arch = "x86")))]
-pub fn run_xbe(_path: &std::path::Path, _seconds: u64) -> Result<String, String> {
+pub fn run_xbe(_path: &std::path::Path, _seconds: u64, _dump_frame: Option<&std::path::Path>) -> Result<String, String> {
     Err("the runner has to be built for 32-bit Windows: cargo build -p xbcl-runner --target i686-pc-windows-msvc".into())
 }

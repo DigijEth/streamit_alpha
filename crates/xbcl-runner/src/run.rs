@@ -404,7 +404,7 @@ fn find_xbe(path: &Path) -> Result<PathBuf, String> {
 }
 
 /// Runs the game for up to `seconds` and reports how it went.
-pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
+pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<String, String> {
     let xbe_path = find_xbe(path)?;
     let data = std::fs::read(&xbe_path).map_err(|e| format!("can't read {}: {e}", xbe_path.display()))?;
     let xbe = Xbe::parse(&data).map_err(|e| format!("not a readable XBE: {e}"))?;
@@ -598,6 +598,16 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
             }
         }
     }
+    if let Some(file) = dump_frame {
+        let frame = rt.gpu.lock().unwrap_or_else(|e| e.into_inner()).frame(&HostMemory);
+        match frame {
+            Some(f) => match std::fs::write(file, crate::png::encode_rgba(f.width, f.height, &f.rgba)) {
+                Ok(()) => { let _ = writeln!(out, "Frame {}x{} written to {}", f.width, f.height, file.display()); }
+                Err(e) => { let _ = writeln!(out, "Couldn't write the frame: {e}"); }
+            },
+            None => { let _ = writeln!(out, "No frame to write: the display isn't showing anything readable yet"); }
+        }
+    }
     let _ = writeln!(out, "Kernel calls made: {}", rt.calls.load(Ordering::Relaxed));
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("locking gpu"); }
     'gpu: {
@@ -609,6 +619,14 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("got gpu"); }
         if gpu.accesses > 0 {
             let _ = writeln!(out, "GPU register accesses: {} (first {} shown)", gpu.accesses, gpu.trace.len().min(60));
+            {
+                let pb = rt.shared.with(|k, _| k.pushbuffer_guess);
+                let mem = HostMemory;
+                let words: Vec<String> = (0..24).map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, pb + i * 4).map_or("?".into(), |v| format!("{v:x}"))).collect();
+                let _ = writeln!(out, "  command buffer guess at {pb:#x}: {}", words.join(" "));
+            }
+            let _ = writeln!(out, "  3D engine: {} clears, {} draw calls ({} vertices); ignored methods (top): {}", gpu.kelvin.clears, gpu.kelvin.draw_calls, gpu.kelvin.vertices_seen, { let mut v: Vec<_> = gpu.kelvin.ignored.iter().collect(); v.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m)); v.iter().take(12).map(|(m, c)| format!("{m:#x} x{c}")).collect::<Vec<_>>().join(", ") });
+            let _ = writeln!(out, "  command-buffer kicks: {} (last PUT per channel with any: {:?})", gpu.kick_count, gpu.last_put.iter().enumerate().filter(|(_, p)| **p != 0).collect::<Vec<_>>());
             let _ = writeln!(out, "  last GPU access came from eip={:#x}", rt.last_gpu_eip.load(Ordering::Relaxed));
             let _ = writeln!(out, "  stack at a recent GPU access: {:x?}", rt.gpu_sample.lock().unwrap_or_else(|e| e.into_inner()));
             let _ = writeln!(out, "  busiest registers: {}", gpu.busiest(6).iter().map(|(o, c)| format!("{o:#08x} x{c}")).collect::<Vec<_>>().join(", "));
@@ -811,10 +829,10 @@ unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
                 }
                 if rec.parameters[0] == 1 {
                     // A write may have been the game kicking its command buffer.
-                    let pb = rt().shared.with(|k, _| k.pushbuffer_guess);
-                    if pb != 0 {
-                        rt().gpu.lock().unwrap_or_else(|e| e.into_inner()).execute(&HostMemory, pb);
-                    }
+                    // The chip's command-buffer positions turned out to be physical addresses
+                    // (the buffer's DMA object covers all of RAM), so they are offsets from the
+                    // start of the RAM window.
+                    rt().gpu.lock().unwrap_or_else(|e| e.into_inner()).execute(&mut HostMemory, 0x8000_0000);
                 }
                 let out = ctx as *mut u32;
                 for (slot, v) in [(5, regs.gp[0]), (4, regs.gp[1]), (3, regs.gp[2]), (2, regs.gp[3]), (10, regs.gp[4]), (6, regs.gp[5]), (1, regs.gp[6]), (0, regs.gp[7]), (7, regs.eip), (9, regs.eflags)] {

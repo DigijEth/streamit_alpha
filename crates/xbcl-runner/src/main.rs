@@ -1,5 +1,6 @@
 //! `xbcl-run32 <game.xbe or its folder> [seconds]`: runs an original-Xbox
-//! game for a while (default 10 s) and reports how it ended. Build with
+//! game for a while (default 10 s) and reports how it ended; `--dump-frame
+//! out.png` also saves the picture the display is showing. Build with
 //! `--target i686-pc-windows-msvc`.
 
 /// The game wants its code at 0x10000, and now and then Windows has already
@@ -16,7 +17,9 @@ fn main() {
         std::process::exit(2);
     };
     let seconds = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10);
-    match xbcl_runner::run_xbe(std::path::Path::new(path), seconds) {
+    // `--dump-frame out.png` writes what the display is showing when the run ends.
+    let dump = args.iter().position(|a| a == "--dump-frame").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    match xbcl_runner::run_xbe(std::path::Path::new(path), seconds, dump.as_deref()) {
         Ok(report) => print!("{report}"),
         Err(e) if e.starts_with(xbcl_runner::ADDRESS_CLASH) => {
             let attempt: u32 = std::env::var(RETRY_ENV).ok().and_then(|v| v.parse().ok()).unwrap_or(0);

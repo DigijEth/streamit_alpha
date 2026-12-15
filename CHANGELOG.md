@@ -181,6 +181,16 @@ This repository builds two apps, and each entry says which one it affects:
   millisecond, and reports show what each thread is doing, where it is
   executing, and its registers. It is now waiting on the graphics library's
   command-buffer bookkeeping, which is the start of real command execution.
+- **Server:** **first picture from an original-Xbox game.** The command buffer
+  turned out to be addressed by physical address (its DMA object covers all of
+  RAM), so the command reader now reads from the start of the RAM window, and
+  real command streams flow through: object bindings, surface set-up, clears,
+  state, 12 draw calls. A first piece of the 3D engine (`kelvin`) tracks the
+  render target (address, pitch, format, clip) and performs colour clears, and
+  `xbcl-run32 <game> <seconds> --dump-frame out.png` saves whatever the display
+  is scanning out (a small PNG writer is included). On the homebrew, that image
+  is its start-up credits screen, drawn into the frame buffer by the game
+  itself. Triangles are not drawn yet (the draw calls are only counted).
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

@@ -26,6 +26,7 @@ pub mod dispatch;
 pub mod files;
 pub mod hardware;
 pub mod heap;
+pub mod kelvin;
 pub mod kernel;
 pub mod memory;
 pub mod namespace;

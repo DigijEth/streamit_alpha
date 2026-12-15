@@ -89,10 +89,16 @@ pub struct Nv2a {
     pub counts: HashMap<u32, u64>,
     /// Command-buffer ranges the game has handed over that [`Nv2a::execute`] hasn't read yet.
     kicks: Vec<Kick>,
+    /// How many times the game has moved a channel's PUT pointer.
+    pub kick_count: u64,
+    /// The last PUT value written to each channel (index = channel).
+    pub last_put: [u32; 32],
     /// The first commands executed, as (channel, method, data), for the report.
     pub commands: Vec<(u32, u32, u32)>,
     /// How many times each method was called, whatever its data.
     pub method_counts: HashMap<u32, u64>,
+    /// The 3D engine.
+    pub kelvin: crate::kelvin::Kelvin,
 }
 
 /// How many accesses we keep for the report.
@@ -106,7 +112,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), kicks: Vec::new(), commands: Vec::new(), method_counts: HashMap::new() }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), kicks: Vec::new(), kick_count: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default() }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -189,6 +195,10 @@ impl Nv2a {
             let put = self.regs[&aligned];
             let old_get = self.regs.get(&(aligned + 4)).copied().unwrap_or(0);
             self.kicks.push(Kick { channel, from: old_get, to: put });
+            self.kick_count += 1;
+            if let Some(slot) = self.last_put.get_mut(channel as usize) {
+                *slot = put;
+            }
             self.regs.insert(aligned + 4, put);
         }
         self.record(Access { offset, size, value, write: true });
@@ -209,8 +219,11 @@ impl Nv2a {
     /// matters most is "set reference" (0x50): games write a number into the
     /// command stream and poll the channel's reference register until the chip
     /// has reached it, which is how they wait for the GPU to finish.
-    pub fn execute(&mut self, mem: &dyn crate::memory::GuestMemory, buffer: u32) {
+    pub fn execute(&mut self, mem: &mut dyn crate::memory::GuestMemory, buffer: u32) {
         for kick in std::mem::take(&mut self.kicks) {
+            if std::env::var_os("XBCL_DEBUG").is_some() {
+                eprintln!("executing kick {kick:?} from buffer {buffer:#x}, first word {:?}", mem.read_u32(buffer.wrapping_add(kick.from)));
+            }
             let mut at = kick.from;
             let mut return_to = None;
             let mut budget = 1_000_000; // a runaway jump loop must not hang the emulator
@@ -235,7 +248,7 @@ impl Nv2a {
                     for _ in 0..count {
                         let Some(data) = mem.read_u32(buffer.wrapping_add(at)) else { break };
                         at = at.wrapping_add(4);
-                        self.method(kick.channel, subchannel, method, data);
+                        self.method(mem, kick.channel, subchannel, method, data);
                         if increasing {
                             method += 4;
                         }
@@ -245,7 +258,7 @@ impl Nv2a {
         }
     }
 
-    fn method(&mut self, channel: u32, subchannel: u32, method: u32, data: u32) {
+    fn method(&mut self, mem: &mut dyn crate::memory::GuestMemory, channel: u32, subchannel: u32, method: u32, data: u32) {
         *self.method_counts.entry(method).or_insert(0) += 1;
         if self.commands.len() < 300 {
             self.commands.push((channel, method | (subchannel << 16), data));
@@ -254,6 +267,24 @@ impl Nv2a {
             // The reference value shows up where the game polls for it.
             self.regs.insert(USER_BASE + (channel << 16) + USER_REF, data);
         }
+        // Subchannel 0 carries the 3D class in every command stream seen so far (the
+        // others get the memory-copy and 2D-blit classes).
+        if subchannel == 0 && method >= 0x100 {
+            self.kelvin.method(mem, method, data);
+        }
+    }
+
+    /// The picture the display is currently showing, read out of memory: the address
+    /// the display scans out of (PCRTC start), or failing that the last render target.
+    pub fn frame(&self, mem: &dyn crate::memory::GuestMemory) -> Option<xbcl_common::Frame> {
+        let shown = self.regs.get(&0x0060_0800).copied().unwrap_or(0);
+        let offset = if shown != 0 { shown & 0x03FF_FFFF } else { self.kelvin.color_offset };
+        let (w, h) = match self.kelvin.size() {
+            (0, _) | (_, 0) => (640, 480),
+            size => size,
+        };
+        let pitch = if self.kelvin.pitch != 0 { self.kelvin.pitch } else { w * self.kelvin.color_format().bytes_per_pixel() };
+        self.kelvin.read_frame(mem, offset, pitch, w, h)
     }
 
     /// The `n` registers touched most often, busiest first: a game stuck
@@ -323,7 +354,7 @@ mod tests {
         mem.write_u32(0x1010, 8);
         let mut gpu = Nv2a::new();
         gpu.write(MMIO_BASE + 0x80_0040, 4, 0x14);
-        gpu.execute(&mem, 0x1000);
+        gpu.execute(&mut mem, 0x1000);
         assert_eq!(gpu.read(MMIO_BASE + 0x80_0048, 4), 0xCAFE);
         assert_eq!(gpu.commands, vec![(0, 0x50, 0xCAFE), (0, 0x1_0100, 7), (0, 0x1_0104, 8)]);
         assert_eq!(gpu.method_counts[&0x104], 1);
@@ -338,7 +369,7 @@ mod tests {
         mem.write_u32(0x1024, 0x77);
         let mut gpu = Nv2a::new();
         gpu.write(MMIO_BASE + 0x80_0040, 4, 0x28);
-        gpu.execute(&mem, 0x1000);
+        gpu.execute(&mut mem, 0x1000);
         assert_eq!(gpu.read(MMIO_BASE + 0x80_0048, 4), 0x77);
     }
 
