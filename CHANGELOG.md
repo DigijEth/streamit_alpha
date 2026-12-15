@@ -170,6 +170,17 @@ This repository builds two apps, and each entry says which one it affects:
   that failed, a rough backtrace on a crash, and the busiest registers. It
   currently stops inside DirectSound's start-up, whose own allocator returns
   nothing; no frame is drawn yet.
+- **Server:** the homebrew now runs steadily for as long as it is watched (about
+  40,000 kernel calls in 8 seconds, four game threads, no crash) once its
+  start-up passes DirectSound. New for that: the AC'97 codec reports ready and
+  its reset bits clear themselves, the audio front end reports lots of free
+  room, the console's RAM is also visible at 0xF0000000 (a second view of the
+  same memory, as on the real machine; textures and command buffers are
+  addressed through it), and the file queries it makes (volume information,
+  file index). A background beat now checks timers and runs their DPCs every
+  millisecond, and reports show what each thread is doing, where it is
+  executing, and its registers. It is now waiting on the graphics library's
+  command-buffer bookkeeping, which is the start of real command execution.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

@@ -356,6 +356,11 @@ extern "system" {
 
 /// Briefly pauses a thread and reads where it is executing.
 fn sample_eip(native_id: u32) -> Option<u32> {
+    sample_regs(native_id).map(|r| r[46])
+}
+
+/// Briefly pauses a thread and returns its CONTEXT words (indices: edi 39, esi 40, ebx 41, edx 42, ecx 43, eax 44, eip 46).
+fn sample_regs(native_id: u32) -> Option<[u32; 179]> {
     // 0x0002 suspend/resume, 0x0008 get context.
     // SAFETY: ordinary Win32 calls on a thread handle we open and close here; the
     // context buffer is 716 bytes (an x86 CONTEXT) with the flags word first.
@@ -365,11 +370,11 @@ fn sample_eip(native_id: u32) -> Option<u32> {
             return None;
         }
         let mut ctx = [0u32; 179];
-        ctx[0] = 0x0001_0001; // CONTEXT_CONTROL
+        ctx[0] = 0x0001_0003; // CONTEXT_CONTROL | CONTEXT_INTEGER
         let ok = SuspendThread(h) != u32::MAX && GetThreadContext(h, ctx.as_mut_ptr()) != 0;
         ResumeThread(h);
         CloseHandle(h);
-        ok.then_some(ctx[46]) // Eip
+        ok.then_some(ctx)
     }
 }
 
@@ -584,6 +589,11 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
         for (guest, native) in ids {
             let samples: Vec<u32> = (0..5).filter_map(|_| { let s = sample_eip(native); std::thread::sleep(Duration::from_millis(7)); s }).collect();
             if !samples.is_empty() {
+                if let Some(r) = sample_regs(native) {
+                    let mem = HostMemory;
+                    let peek = |a: u32| xbcl_xbox::GuestMemory::read_u32(&mem, a).map_or("?".to_string(), |v| format!("{v:#x}"));
+                    let _ = writeln!(out, "  t{guest} regs: eax={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x}; [edx]={} [esi]={} [esi+0x30]={} [esi+0x34]={}", r[44], r[43], r[42], r[40], r[39], peek(r[42]), peek(r[40]), peek(r[40].wrapping_add(0x30)), peek(r[40].wrapping_add(0x34)));
+                }
                 let _ = writeln!(out, "Thread t{guest} instruction pointer samples: {}", samples.iter().map(|e| rt.where_is(*e)).collect::<Vec<_>>().join(", "));
             }
         }
