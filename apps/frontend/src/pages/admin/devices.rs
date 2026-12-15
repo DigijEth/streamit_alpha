@@ -342,9 +342,9 @@ fn ConnectNewDevice(pairing: Option<DevicePairingInfo>) -> Element {
                         }
                         if !info.tls_enabled {
                             p { class: "hint",
-                                "This server is currently running without encryption on the local \
-                                 network, so nothing is being checked against this code yet. It is \
-                                 the identity the server will present once remote access is turned on."
+                                "This server is running an older StreamIt version without encryption, \
+                                 so nothing is being checked against this code yet. Update the server \
+                                 and it will serve HTTPS with this identity."
                             }
                         }
                     },

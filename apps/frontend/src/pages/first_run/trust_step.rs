@@ -56,10 +56,10 @@ pub fn TrustStep(
                     div { class: "fr-trust-card fr-trust-plain",
                         h3 { "This connection isn't encrypted" }
                         p {
-                            "This server is reachable over plain HTTP, so there is no \
-                             certificate to check and nothing for StreamIt to remember. \
-                             That's fine on a network you trust; over the internet, set the \
-                             server up with HTTPS and come back."
+                            "This address uses plain HTTP, so there is no certificate to \
+                             check and nothing for StreamIt to remember. Current StreamIt \
+                             servers always use HTTPS: go back and enter the address with \
+                             https:// instead. Only an older server needs http://."
                         }
                     }
                     button {

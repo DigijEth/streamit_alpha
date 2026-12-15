@@ -38,7 +38,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 
 use api_types::DevicePairingInfo;
-use config::{AppConfig, ServerMode};
+use config::AppConfig;
 use plugin_api::AppState;
 use storage::ServerIdentityRepository;
 use streamit_secure_transport::Fingerprint;
@@ -58,8 +58,9 @@ pub async fn build_pairing_info(state: &AppState) -> Result<DevicePairingInfo, A
     // an address a client can't reach is worse than no address at all. See
     // `AppState::bound_port`.
     let port = state.bound_port;
-    let tls_enabled = matches!(state.effective_server_mode, ServerMode::External);
-    let scheme = if tls_enabled { "https" } else { "http" };
+    // Every listener serves HTTPS (see `net_setup::tls`), in either mode.
+    let tls_enabled = true;
+    let scheme = "https";
 
     let server_fingerprint = server_fingerprint_string(&state.config).await;
 

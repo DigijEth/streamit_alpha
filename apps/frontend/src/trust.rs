@@ -211,6 +211,43 @@ pub async fn probe(base_url: &str) -> TrustOutcome {
     }
 }
 
+/// The `https://` form of an `http://` base URL; `None` for anything else.
+fn https_variant(base_url: &str) -> Option<String> {
+    let rest = base_url.trim().strip_prefix("http://")?;
+    Some(format!("https://{rest}"))
+}
+
+/// Moves a saved `http://` server address to `https://`.
+///
+/// Servers now always serve HTTPS (plain HTTP on the same port only
+/// redirects), so a client set up against an older server would otherwise
+/// keep sending requests to an address that no longer serves the API. The
+/// saved address is only changed once a TLS handshake to the same host and
+/// port succeeds (pinning the certificate on first contact, exactly like the
+/// wizard's trust step). An older server that still speaks plain HTTP leaves
+/// the saved address untouched.
+///
+/// Runs once at startup, before the app builds its first API client.
+pub fn upgrade_saved_server_to_https() {
+    let Some(mut stored) = crate::server_config::load() else {
+        return;
+    };
+    let Some(https_url) = https_variant(&stored.base_url) else {
+        return;
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(_) => return,
+    };
+    let outcome = runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(4), probe(&https_url)).await
+    });
+    if let Ok(TrustOutcome::NewlyPinned { .. } | TrustOutcome::AlreadyTrusted { .. }) = outcome {
+        stored.base_url = https_url;
+        let _ = crate::server_config::save(&stored);
+    }
+}
+
 /// Replaces the pin for `base_url` with `fingerprint` — the deliberate
 /// re-trust action behind the identity-changed warning, and the *only* way
 /// a mismatch is ever resolved. Never called automatically: a user who

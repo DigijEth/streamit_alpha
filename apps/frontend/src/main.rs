@@ -60,5 +60,10 @@ fn main() {
         client_api::use_pin_store(path);
     }
 
+    // Servers now always serve HTTPS; move a saved `http://` address over
+    // (only once the server actually answers over TLS).
+    #[cfg(not(target_arch = "wasm32"))]
+    trust::upgrade_saved_server_to_https();
+
     dioxus::launch(app::App);
 }

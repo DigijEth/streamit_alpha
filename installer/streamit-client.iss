@@ -89,7 +89,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#MyBuildOutDir}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#MyBuildOutDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+; The desktop app loads its stylesheet, icons and scripts from this folder at
+; runtime. It must be present: without it the app opens as unstyled black
+; text on white (0.7.0 shipped that way when this line skipped a missing
+; folder silently), so a missing folder now fails the installer build.
+Source: "{#MyBuildOutDir}\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyIconFile}"; DestDir: "{app}"; DestName: "streamit.ico"; Flags: ignoreversion
 ; FFmpeg shared libraries the native player (`streamit-media-player`)
 ; links against at runtime (avcodec/avformat/avutil/swscale/swresample) plus

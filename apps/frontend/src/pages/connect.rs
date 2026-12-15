@@ -145,7 +145,7 @@ pub fn ConnectPage(on_connected: EventHandler<()>) -> Element {
                     input {
                         id: "connect-address",
                         r#type: "text",
-                        placeholder: "http://192.168.1.42:8080",
+                        placeholder: "https://192.168.1.42:8080",
                         autofocus: true,
                         value: "{address}",
                         oninput: move |evt| address.set(evt.value()),

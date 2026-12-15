@@ -83,6 +83,15 @@ use storage::{ServerIdentityRepository, StreamitStorage, UserRepository};
 /// Entry point — see this module's doc comment for the three paths this
 /// dispatches between.
 fn main() -> anyhow::Result<()> {
+    // `--init-identity`: create this server's TLS certificate (if it doesn't
+    // exist yet) and exit. The server installer runs this so it can add
+    // `<data_dir>\tls\cert.pem` to the machine's trusted roots before the
+    // server's first start. Every install gets its own certificate; none is
+    // ever shipped in the installer.
+    if std::env::args().skip(1).any(|a| a == "--init-identity") {
+        return init_identity();
+    }
+
     #[cfg(windows)]
     {
         // `Ok(true)`: this process was launched by the Service Control
@@ -104,6 +113,23 @@ fn main() -> anyhow::Result<()> {
     {
         run_console()
     }
+}
+
+/// Handles `--init-identity` (see `main`): loads config to find the data
+/// directory, generates the self-signed identity there if missing, and
+/// writes its fingerprint to `<data_dir>\tls\fingerprint.txt`, since a
+/// GUI-subsystem binary has no visible stdout.
+fn init_identity() -> anyhow::Result<()> {
+    let config = AppConfig::load()?;
+    let data_dir = std::path::PathBuf::from(&config.storage_dirs.data_dir);
+    std::fs::create_dir_all(&data_dir)
+        .with_context(|| format!("creating data directory {}", data_dir.display()))?;
+    let fingerprint = net_setup::tls::identity_fingerprint(&data_dir)?;
+    let out = net_setup::tls::identity_dir(&data_dir).join("fingerprint.txt");
+    std::fs::write(&out, format!("{fingerprint}\n"))
+        .with_context(|| format!("writing {}", out.display()))?;
+    println!("{fingerprint}");
+    Ok(())
 }
 
 /// The plain console-app entry point, taken only on non-Windows targets —
@@ -463,174 +489,116 @@ pub(crate) async fn run(
     // construction what this line binds.
     let addr = format!("{}:{}", config.server.host, bound_port);
 
-    match effective_mode {
-        ServerMode::Local => {
-            // Plain HTTP, LAN-only expectation. No TLS, no UPnP attempt —
-            // see `net_setup::tls`'s "which listener does what" note for
-            // why this mode stays plain even though the identity below
-            // exists and could be served: this is the listener the
-            // browser-hosted web admin UI is fetched from, and putting a
-            // self-signed certificate in front of it would replace a real
-            // boundary with a click-through interstitial.
-            //
-            // The identity is still resolved (and generated on a first
-            // boot) so its fingerprint is in the log and on the pairing
-            // panel from day one, unchanged by a later switch to external
-            // mode. Failure here is never fatal in this mode — nothing is
-            // being served from it.
-            match net_setup::tls::identity_fingerprint(&data_dir) {
-                Ok(fingerprint) => tracing::info!(
-                    %addr,
-                    mode = "local",
-                    tls = false,
-                    %fingerprint,
-                    "starting streamit_server (plain HTTP; the TLS identity shown is what this \
-                     server would present in external mode and is what the pairing panel \
-                     reports)"
-                ),
-                Err(err) => tracing::warn!(
-                    %addr,
-                    mode = "local",
-                    error = %err,
-                    "starting streamit_server (plain HTTP); this server's TLS identity could \
-                     not be prepared, so the pairing panel will show no fingerprint"
-                ),
-            }
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            // The bind above already succeeded — the listener is ready to
-            // accept connections right now, so this is the right moment to
-            // fire `ready` (see `run`'s doc comment for who's waiting on
-            // it), before `axum::serve` (which runs for the rest of the
-            // server's lifetime) is even called.
-            if let Some(ready) = &ready {
-                // `bound_port`, not `config.server.port`: the stored
-                // override already won above, and the tray builds the URL
-                // it opens from exactly what was bound here. Sending the
-                // config value instead is what made the tray open :8080
-                // while the server listened on the admin's chosen port.
-                let _ = ready.send((bound_port, false));
-            }
-            // Recorded for any tray in ANOTHER process — installing the
-            // optional service and also launching the app normally leaves two
-            // instances, and only the one that binds ever learns the port.
-            runtime_info::write(
-                &data_dir,
-                &runtime_info::RuntimeInfo {
-                    port: bound_port,
-                    tls: false,
-                    host: config.server.host.clone(),
-                    pid: std::process::id(),
-                },
-            );
-            // `into_make_service_with_connect_info` (rather than a plain
-            // `app`) puts the peer's `SocketAddr` into each request's
-            // extensions. `server::device_context::client_ip` reads it to
-            // fill `devices.last_seen_ip` — the admin Devices page's "last
-            // seen from" column — from the actual connection instead of
-            // trusting a client-supplied `X-Forwarded-For`, which a device
-            // could otherwise use to choose what an administrator sees.
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-            )
-            .with_graceful_shutdown(shutdown_signal(extra_shutdown))
-            .await?;
-        }
-        ServerMode::External => {
-            if let Some(hostname) = &config.server.public_hostname {
-                tracing::info!(
-                    public_hostname = %hostname,
-                    "server.mode = \"external\": configured public hostname (informational only \
-                     — no DNS/reachability check is performed here)"
-                );
-            }
-
-            // TLS is enforced in external mode: an operator-supplied
-            // cert/key, or this server's own long-lived self-signed
-            // identity. `net_setup::tls::resolve` logs the appropriate
-            // info/warning either way, and the self-signed branch builds
-            // its `rustls` config through
-            // `streamit_secure_transport::ServerIdentity` so the listener
-            // presents exactly the certificate whose fingerprint the admin
-            // Devices page's pairing panel shows, and negotiates exactly
-            // what the desktop client's TOFU verifier expects (TLS 1.3,
-            // ALPN h2/http1.1).
-            let resolved_tls = net_setup::tls::resolve(&config, &data_dir)
-                .context("resolving TLS certificate for server.mode = \"external\"")?;
-            let self_signed_cert = resolved_tls.self_signed();
-            let served_fingerprint = resolved_tls.fingerprint();
-            let cert_path = resolved_tls.cert_path();
-            let tls_config = resolved_tls.into_rustls_config().await?;
-
-            // Best-effort UPnP/NAT-PMP port mapping. Spawned rather than
-            // awaited so a slow or absent gateway — the common case on
-            // plenty of networks — can never delay the listener coming up;
-            // failure only ever produces a `tracing::warn!` from within
-            // `attempt_port_mapping` itself, never a startup error. Direct
-            // reachability without a mapped port, and any relay fallback if
-            // that's also unavailable, are both out of scope here — see
-            // `net_setup`'s doc comment.
-            tokio::spawn(net_setup::upnp::attempt_port_mapping(bound_port));
-
-            let socket_addr: std::net::SocketAddr = addr
-                .parse()
-                .with_context(|| format!("parsing server bind address {addr:?}"))?;
+    let external = effective_mode == ServerMode::External;
+    let mode_label = if external { "external" } else { "local" };
+    if external {
+        if let Some(hostname) = &config.server.public_hostname {
             tracing::info!(
-                %socket_addr,
-                mode = "external",
-                self_signed_cert,
-                cert = %cert_path.display(),
-                fingerprint = served_fingerprint
-                    .map(|f| f.to_string())
-                    .unwrap_or_else(|| "(operator-supplied certificate)".to_string()),
-                "starting streamit_server over TLS"
+                public_hostname = %hostname,
+                "server.mode = \"external\": configured public hostname (informational only \
+                 — no DNS/reachability check is performed here)"
             );
-
-            let handle = axum_server::Handle::new();
-            let shutdown_handle = handle.clone();
-            tokio::spawn(async move {
-                shutdown_signal(extra_shutdown).await;
-                // Mirrors `axum::serve`'s graceful-shutdown behavior above:
-                // stop accepting new connections and give in-flight ones a
-                // grace period before the process exits.
-                shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
-            });
-
-            // Unlike `ServerMode::Local`'s explicit `TcpListener::bind`
-            // above, `axum_server::bind_rustls` doesn't hand back a bound
-            // listener before `.serve()` runs — the actual bind happens
-            // lazily inside it. `Handle::listening()` is `axum-server`'s own
-            // hook for exactly this: it resolves once the server is
-            // genuinely listening, so `ready` still only fires once
-            // connections can actually be accepted (see `run`'s doc
-            // comment), the same guarantee `ServerMode::Local` gives.
-            if let Some(ready) = ready {
-                let ready_handle = handle.clone();
-                tokio::spawn(async move {
-                    if ready_handle.listening().await.is_some() {
-                        let _ = ready.send((bound_port, true));
-                    }
-                });
-            }
-
-            runtime_info::write(
-                &data_dir,
-                &runtime_info::RuntimeInfo {
-                    port: bound_port,
-                    tls: true,
-                    host: config.server.host.clone(),
-                    pid: std::process::id(),
-                },
-            );
-
-            axum_server::bind_rustls(socket_addr, tls_config)
-                .handle(handle)
-                // Same peer-address wiring as the `Local` arm above — see
-                // the comment there.
-                .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-                .await?;
         }
     }
+
+    // HTTPS in both modes: an operator-supplied cert/key, or this server's
+    // own long-lived self-signed identity (generated on first start, reused
+    // after). `net_setup::tls::resolve` logs which, and the self-signed
+    // branch builds its `rustls` config through
+    // `streamit_secure_transport::ServerIdentity` so the listener presents
+    // exactly the certificate whose fingerprint the admin Devices page's
+    // pairing panel shows, and negotiates exactly what the desktop client's
+    // TOFU verifier expects (TLS 1.3, ALPN h2/http1.1). The server installer
+    // adds that certificate to the server PC's trusted roots so a browser on
+    // the same machine opens the web UI without a warning.
+    let resolved_tls = net_setup::tls::resolve(&config, &data_dir)
+        .context("resolving this server's TLS certificate")?;
+    let self_signed_cert = resolved_tls.self_signed();
+    let served_fingerprint = resolved_tls.fingerprint();
+    let cert_path = resolved_tls.cert_path();
+    let tls_config = resolved_tls.into_rustls_config().await?;
+
+    if external {
+        // Best-effort UPnP/NAT-PMP port mapping — the one thing external
+        // mode adds on top of the LAN listener. Spawned rather than awaited
+        // so a slow or absent gateway (the common case on plenty of
+        // networks) can never delay the listener coming up; failure only
+        // ever produces a `tracing::warn!` from within
+        // `attempt_port_mapping` itself, never a startup error.
+        tokio::spawn(net_setup::upnp::attempt_port_mapping(bound_port));
+    }
+
+    let socket_addr: std::net::SocketAddr = addr
+        .parse()
+        .with_context(|| format!("parsing server bind address {addr:?}"))?;
+    tracing::info!(
+        %socket_addr,
+        mode = mode_label,
+        self_signed_cert,
+        cert = %cert_path.display(),
+        fingerprint = served_fingerprint
+            .map(|f| f.to_string())
+            .unwrap_or_else(|| "(operator-supplied certificate)".to_string()),
+        "starting streamit_server over HTTPS (plain HTTP on the same port is redirected)"
+    );
+
+    let handle = axum_server::Handle::new();
+    let shutdown_handle = handle.clone();
+    tokio::spawn(async move {
+        shutdown_signal(extra_shutdown).await;
+        // Stop accepting new connections and give in-flight ones a grace
+        // period before the process exits.
+        shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+    });
+
+    // `axum_server::bind_rustls` doesn't hand back a bound listener before
+    // `.serve()` runs — the actual bind happens lazily inside it.
+    // `Handle::listening()` resolves once the server is genuinely
+    // listening, so `ready` only fires once connections can actually be
+    // accepted (see `run`'s doc comment for who's waiting on it).
+    if let Some(ready) = ready {
+        let ready_handle = handle.clone();
+        tokio::spawn(async move {
+            if ready_handle.listening().await.is_some() {
+                // `bound_port`, not `config.server.port`: the stored
+                // override already won above, and the tray builds the URL
+                // it opens from exactly what was bound here.
+                let _ = ready.send((bound_port, true));
+            }
+        });
+    }
+
+    // Recorded for any tray in ANOTHER process — installing the optional
+    // service and also launching the app normally leaves two instances, and
+    // only the one that binds ever learns the port.
+    runtime_info::write(
+        &data_dir,
+        &runtime_info::RuntimeInfo {
+            port: bound_port,
+            tls: true,
+            host: config.server.host.clone(),
+            pid: std::process::id(),
+        },
+    );
+
+    // The redirect acceptor runs on each raw connection before the TLS
+    // handshake: TLS passes through, plain HTTP gets a 308 to `https://`
+    // (see `net_setup::https_redirect`).
+    let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls_config)
+        .acceptor(net_setup::https_redirect::HttpsRedirectAcceptor::new(bound_port));
+
+    // `into_make_service_with_connect_info` (rather than a plain `app`)
+    // puts the peer's `SocketAddr` into each request's extensions.
+    // `server::device_context::client_ip` reads it to fill
+    // `devices.last_seen_ip` — the admin Devices page's "last seen from"
+    // column — from the actual connection instead of trusting a
+    // client-supplied `X-Forwarded-For`, which a device could otherwise use
+    // to choose what an administrator sees.
+    axum_server::bind(socket_addr)
+        .acceptor(acceptor)
+        .handle(handle)
+        .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .await?;
 
     Ok(())
 }
@@ -652,7 +620,7 @@ fn resolve_effective_server_mode(configured_mode: ServerMode, any_admin_has_pass
                  bind externally, since that would otherwise serve a fully open, unauthenticated \
                  server to the internet. Set a password on an admin account (authenticate as that \
                  admin and call PATCH /me/password) and restart to actually enable external mode. \
-                 Falling back to server.mode = \"local\" (plain HTTP, LAN-only) for this run."
+                 Falling back to server.mode = \"local\" (HTTPS, LAN-only) for this run."
             );
             ServerMode::Local
         }

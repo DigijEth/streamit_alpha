@@ -112,7 +112,7 @@ pub fn ServerStep(
                 input {
                     id: "fr-address",
                     r#type: "text",
-                    placeholder: "https://192.168.1.42:8443",
+                    placeholder: "https://192.168.1.42:8080",
                     value: "{address}",
                     oninput: move |evt| address.set(evt.value()),
                 }

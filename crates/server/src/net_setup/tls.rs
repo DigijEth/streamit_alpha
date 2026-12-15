@@ -1,28 +1,21 @@
-//! TLS material for [`config::ServerMode::External`] — resolution *and*
-//! the `rustls` server config the listener is actually built from.
+//! TLS material — resolution *and* the `rustls` server config the listener
+//! is actually built from.
 //!
-//! # Which listener does what
+//! # One listener, always HTTPS
 //!
-//! `main.rs` binds exactly one listener, and its scheme is decided by the
-//! *effective* server mode:
+//! `main.rs` binds exactly one listener and it serves TLS in every mode.
+//! [`config::ServerMode::Local`] and [`config::ServerMode::External`] differ
+//! in reach (external adds a gateway port mapping and requires an admin
+//! password), not in transport. Plain HTTP arriving on the same port is
+//! answered with a redirect to `https://` (see
+//! [`super::https_redirect`]).
 //!
-//! * [`config::ServerMode::Local`] — **plain HTTP, no TLS at all.** This is
-//!   the mode that serves the browser-hosted web admin UI on a LAN, and it
-//!   stays plain deliberately: the only certificate available in that mode
-//!   is self-signed, and a browser meeting a self-signed certificate shows
-//!   a full-page interstitial that an admin has to click through on every
-//!   new device. Trading a real security boundary for a warning people are
-//!   trained to dismiss buys nothing. The desktop client's TOFU pinning
-//!   ([`streamit_secure_transport`]) does not apply here either — it is a
-//!   property of the client's own HTTP stack, not of the listener.
-//! * [`config::ServerMode::External`] — **TLS, always**, from the material
-//!   this module resolves. That is the mode where traffic can leave the
-//!   LAN, so an unencrypted listener is not offered as an option.
-//!
-//! The server's TLS *identity* exists on disk in both modes (see
-//! [`crate::pairing`]); local mode simply doesn't serve it. That is what
-//! lets the fingerprint an admin reads off the pairing panel stay the same
-//! value across a later switch to external mode.
+//! The self-signed certificate would make a browser show a warning page, so
+//! the server installer adds it to the server PC's trusted roots: a browser
+//! on that PC opens the web UI cleanly, browsers elsewhere warn once, and
+//! the desktop client never warns because it pins the fingerprint itself
+//! ([`streamit_secure_transport`]). An operator who wants no warnings
+//! anywhere sets `server.tls.cert_path`/`key_path` to a CA-issued pair.
 //!
 //! # Two sources, one generator
 //!
@@ -52,7 +45,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use config::AppConfig;
 use streamit_secure_transport::{Fingerprint, ServerIdentity};
 
-/// Resolved TLS material for external mode, in whichever of the two forms
+/// Resolved TLS material, in whichever of the two forms
 /// it was found.
 pub enum TlsMaterial {
     /// Operator-supplied PEM pair. Not fingerprinted or parsed here —
@@ -133,7 +126,7 @@ impl TlsMaterial {
     }
 }
 
-/// Resolves the TLS material this server should use in `external` mode:
+/// Resolves the TLS material this server serves:
 /// admin-configured `cert_path`/`key_path` if both are set, otherwise this
 /// server's own identity under `data_dir`.
 ///
@@ -169,16 +162,16 @@ pub fn resolve(config: &AppConfig, data_dir: &Path) -> anyhow::Result<TlsMateria
         (None, None) => {
             let identity = ServerIdentity::load_or_generate(identity_dir(data_dir))
                 .context("loading or generating this server's TLS identity")?;
-            tracing::warn!(
+            tracing::info!(
                 cert = %identity.certificate_path().display(),
                 fingerprint = %identity.fingerprint(),
-                "server.mode = \"external\" with no server.tls.cert_path/key_path configured; \
-                 using this server's own self-signed certificate. This is NOT verified by any \
-                 certificate authority — a browser will show a security warning and must be \
-                 told to accept it. The StreamIt desktop client instead pins the fingerprint \
-                 logged here on first connection and refuses anything else afterwards. Set \
-                 server.tls.cert_path/key_path to a CA-issued certificate to avoid the browser \
-                 warning."
+                "no server.tls.cert_path/key_path configured; using this server's own \
+                 self-signed certificate. The server installer trusts it on this PC, so a \
+                 browser here opens the web UI without a warning; browsers on other machines \
+                 warn once. The StreamIt desktop client pins the fingerprint logged here on \
+                 first connection and refuses anything else afterwards. Set \
+                 server.tls.cert_path/key_path to a CA-issued certificate to avoid browser \
+                 warnings everywhere."
             );
             Ok(TlsMaterial::SelfSigned(Box::new(identity)))
         }
@@ -209,9 +202,8 @@ pub fn identity_dir(data_dir: &Path) -> PathBuf {
 /// Ignores `config.server.tls.cert_path` on purpose — this answers "what is
 /// *this server's* identity", not "what will be served". The latter is
 /// [`crate::pairing::server_fingerprint_string`], which honours the
-/// operator-supplied certificate. Used by `main.rs`'s plain-HTTP
-/// (`ServerMode::Local`) arm, where nothing is served over TLS at all but
-/// the identity is still worth logging once.
+/// operator-supplied certificate. Also used by `--init-identity`, which the
+/// server installer runs so the certificate exists before it is trusted.
 pub fn identity_fingerprint(data_dir: &Path) -> anyhow::Result<Fingerprint> {
     let identity = ServerIdentity::load_or_generate(identity_dir(data_dir))
         .context("loading or generating this server's TLS identity")?;

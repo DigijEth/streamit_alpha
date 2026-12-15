@@ -41,6 +41,13 @@ pub struct EmulationHome {
 }
 
 impl EmulationHome {
+    /// A home rooted at `root` — for tests, which must never touch the real
+    /// emulation folder of the machine running them.
+    #[cfg(test)]
+    pub fn at(root: impl Into<PathBuf>) -> EmulationHome {
+        EmulationHome { root: root.into() }
+    }
+
     /// The platform's normal location, or whatever `STREAMIT_EMULATION_HOME`
     /// points at.
     ///

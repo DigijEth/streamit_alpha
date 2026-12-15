@@ -28,6 +28,8 @@ pub fn build_txt_records(server_name: &str, port: u16) -> Vec<(String, String)> 
         ("name".to_string(), server_name.to_string()),
         ("version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
         ("port".to_string(), port.to_string()),
+        // Every server serves HTTPS; clients use this to pick the scheme.
+        ("tls".to_string(), "1".to_string()),
     ]
 }
 
@@ -211,7 +213,8 @@ mod tests {
     fn txt_records_carry_name_version_and_port() {
         let records = build_txt_records("My Server", 9090);
 
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[3], ("tls".to_string(), "1".to_string()));
         assert_eq!(records[0], ("name".to_string(), "My Server".to_string()));
         assert_eq!(
             records[1],

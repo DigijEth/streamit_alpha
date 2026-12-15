@@ -25,8 +25,27 @@ This repository builds two apps, and each entry says which one it affects:
   RetroArch 1.10.1 stable bundle (libretro no longer publishes it). It is
   labelled "Archived" in the installer.
 - This changelog.
+- **Server:** `streamit_server.exe --init-identity` creates the server's HTTPS
+  certificate (if it doesn't exist yet) and exits.
+- **Server:** The server installer creates the server's own certificate and adds
+  it to the server PC's trusted roots, so the web UI opens there without a
+  browser warning. Uninstalling removes the trust; the certificate stays with
+  the server's data so a reinstall keeps the same identity. No certificate is
+  ever shipped in an installer; each server makes its own.
+- **Client:** On startup, a saved `http://` server address is moved to
+  `https://` once the server answers over HTTPS (the certificate is pinned on
+  first contact, as in setup).
 
 ### Changed
+- **Both:** **HTTPS is now the default.** The server always serves HTTPS with
+  its self-signed certificate, in local mode as well as external. Plain
+  `http://` requests to the same port are redirected to `https://`. External
+  mode now only adds the router port mapping and the admin-password
+  requirement.
+- **Both:** The server advertises `tls=1` on the network, and the client's
+  server discovery connects to discovered servers over HTTPS. Older servers
+  without the flag are still reached over HTTP.
+- **Server:** The tray's "Open Web UI" link uses `https://`.
 - **Client:** Core downloads run in the background, so the window no longer freezes while
   a core installs. The button reads "Downloading core bundle…" when a stable
   install needs the one-time bundle download.
@@ -48,6 +67,13 @@ This repository builds two apps, and each entry says which one it affects:
   placeholder naming this platform's core file type (`.dll`, `.so`, `.dylib`).
   Both had been written but never displayed, and the help text wrongly said
   the app never downloads cores.
+- **Client:** The client installer packaged no styles when the web assets
+  folder was missing at build time and still reported success, so the
+  installed app showed plain black text on white. The assets are now
+  required; the installer will not build without them.
+- **Client:** A core-installer test wrote a fake `snes9x` core into the real
+  emulation folder of the machine running the tests. Tests now use a
+  temporary folder.
 
 ### Build
 - **Client:** Depends on the rebuilt `streamit-emulation` workspace (sibling checkout at

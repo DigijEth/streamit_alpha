@@ -225,6 +225,14 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyServerExeName}"
 Name: "{group}\{cm:UninstallProgram,StreamIt Server}"; Filename: "{uninstallexe}"
 
 [Run]
+; --- HTTPS certificate --------------------------------------------------
+; The server always serves HTTPS with its own self-signed certificate,
+; generated on this PC (never shipped in this installer). Create it now
+; (a no-op if it already exists, e.g. on an upgrade), then add it to this
+; PC's trusted root store so browsers on the server PC open the web UI
+; without a warning. Other devices trust it by fingerprint when they pair.
+Filename: "{app}\{#MyServerExeName}"; Parameters: "--init-identity"; Flags: runhidden waituntilterminated; StatusMsg: "Creating this server's HTTPS certificate..."
+Filename: "{sys}\certutil.exe"; Parameters: "-addstore -f Root ""{app}\data\tls\cert.pem"""; Flags: runhidden waituntilterminated; StatusMsg: "Trusting this server's HTTPS certificate on this PC..."
 ; --- Optional: register + start the Windows Service ---------------------
 ; Only runs when the "service" task (see [Tasks] above) was selected at
 ; install time - every entry in this block is skipped entirely otherwise,
@@ -268,6 +276,10 @@ Filename: "{app}\{#MyServerExeName}"; Description: "Launch StreamIt Media Server
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyServerExeName}"; Flags: runhidden; RunOnceId: "KillServer"
 Filename: "{sys}\sc.exe"; Parameters: "stop {#MyServiceName}"; Flags: runhidden; RunOnceId: "StopService"
 Filename: "{sys}\sc.exe"; Parameters: "delete {#MyServiceName}"; Flags: runhidden; RunOnceId: "DeleteService"
+; Remove the certificate trust added at install time. The certificate file
+; itself stays under {app}\data with everything else, so a reinstall keeps
+; the same identity and paired devices keep working.
+Filename: "{sys}\certutil.exe"; Parameters: "-delstore Root ""StreamIt Server"""; Flags: runhidden; RunOnceId: "UntrustCert"
 
 [UninstallDelete]
 ; The service's own registry key (and the Environment value under it), if

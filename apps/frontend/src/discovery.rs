@@ -93,10 +93,17 @@ mod native {
                         // confidently stores an address it can never reach,
                         // which is what left it pointed at a Hyper-V switch.
                         let port = info.get_port();
+                        // Current servers always serve HTTPS and say so with
+                        // `tls=1`; an older server without the record is
+                        // still plain HTTP.
+                        let scheme = match info.get_property_val_str("tls") {
+                            Some("1") => "https",
+                            _ => "http",
+                        };
                         ranked
                             .into_iter()
                             .find(|ip| crate::discovery::responds(*ip, port))
-                            .map(|ip| format!("http://{ip}:{port}"))
+                            .map(|ip| format!("{scheme}://{ip}:{port}"))
                     });
                 if let Some(address) = address {
                     on_found(DiscoveredServer { name, address });

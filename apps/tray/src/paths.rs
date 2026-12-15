@@ -29,7 +29,7 @@
 
 use std::path::{Path, PathBuf};
 
-use config::{AppConfig, ServerMode};
+use config::AppConfig;
 
 pub struct ResolvedPaths {
     pub web_url: String,
@@ -47,10 +47,9 @@ pub fn resolve() -> ResolvedPaths {
         "0.0.0.0" | "" => "127.0.0.1",
         other => other,
     };
-    let scheme = match config.server.mode {
-        ServerMode::External => "https",
-        ServerMode::Local => "http",
-    };
+    // The server always serves HTTPS (plain HTTP on the same port only
+    // redirects), whatever its mode.
+    let scheme = "https";
     let web_url = format!("{scheme}://{browse_host}:{}", config.server.port);
 
     let data_dir = resolve_relative(&config.storage_dirs.data_dir);

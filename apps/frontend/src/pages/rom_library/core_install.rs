@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn a_file_that_is_not_a_core_is_refused() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let home = EmulationHome::locate();
+        let home = EmulationHome::at(dir.path().join("home"));
         let rom = dir.path().join("game.z64");
         std::fs::write(&rom, b"not a core").expect("write");
 
@@ -575,7 +575,9 @@ mod tests {
     #[test]
     fn a_core_is_copied_into_the_cores_directory() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let home = EmulationHome::locate();
+        // A throwaway home: this test installs a fake core, and doing that in
+        // the real cores folder left a broken "snes9x" behind on the machine.
+        let home = EmulationHome::at(dir.path().join("home"));
         let source = dir.path().join(format!("snes9x_libretro.{CORE_EXTENSION}"));
         std::fs::write(&source, b"core bytes").expect("write");
 
