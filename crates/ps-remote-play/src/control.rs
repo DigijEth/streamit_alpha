@@ -3,7 +3,7 @@
 //!
 //! The session key pair `(out1, out2)` comes from [`session_keys`], a
 //! table-driven derivation over `RP-Nonce` and the pairing's companion key.
-//! The tables are Sony's and come from the user's constants file.
+//! The tables are Sony's; see [`crate::constants`].
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -79,7 +79,7 @@ pub fn context_key(codec_selector: i32, family: ConsoleFamily, constants: &Inter
 }
 
 /// One of the 16-byte context keys the per-field IV is keyed with (spec
-/// §2.1). These are Sony's values and are **user-supplied**, never shipped.
+/// §2.1). Sony's values; see [`crate::constants`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextKey(pub [u8; 16]);
 

@@ -1,9 +1,11 @@
-//! The interoperability constants, supplied by the user.
+//! Sony's interoperability constants.
 //!
 //! Session control and pairing compute against fixed tables and keys from
-//! Sony's own client. StreamIt does **not** ship them. The user points
-//! StreamIt at a JSON file in the same format as Ripcord's
-//! `engine/data/halyard-v1-constants.json`:
+//! Sony's own clients, identical for every console and account. They are
+//! built in from `data/interop-constants.json` ([`InteropConstants::bundled`],
+//! the default `bundled-constants` feature); a user can load their own file
+//! instead ([`InteropConstants::load`]). The format, shared with Ripcord's
+//! `halyard-v1-constants.json` plus the PS3 keys:
 //!
 //! ```json
 //! {
@@ -13,7 +15,8 @@
 //!   "ps4RegistrationTable": "…",            "ps4MaterialWrapTable": "…",
 //!   "selectorOffset": <number>,
 //!   "contextKeys": { "codecInHigh": "<16 bytes, hex>", "selectorOne": "…",
-//!                    "selectorZero": "…", "fallbackZero": "…" }
+//!                    "selectorZero": "…", "fallbackZero": "…" },
+//!   "ps3SessionKeys": { "skey0": "<16 bytes, hex>", "skey1": "…", "skey2": "…" }
 //! }
 //! ```
 //!
@@ -44,6 +47,8 @@ pub struct InteropConstants {
     pub ctx_selector_one: Option<[u8; 16]>,
     pub ctx_selector_zero: Option<[u8; 16]>,
     pub ctx_fallback_zero: Option<[u8; 16]>,
+    /// PS3 Remote Play's three session keys.
+    pub ps3_keys: Option<crate::ps3::Ps3SessionKeys>,
 }
 
 /// Why a constants file could not be used.
@@ -71,6 +76,14 @@ struct RawFile {
     selector_offset: Option<usize>,
     #[serde(default)]
     context_keys: RawContextKeys,
+    ps3_session_keys: Option<RawPs3Keys>,
+}
+
+#[derive(Deserialize)]
+struct RawPs3Keys {
+    skey0: Option<String>,
+    skey1: Option<String>,
+    skey2: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -113,7 +126,31 @@ impl InteropConstants {
             ctx_selector_one: hex_bytes("contextKeys.selectorOne", &raw.context_keys.selector_one)?,
             ctx_selector_zero: hex_bytes("contextKeys.selectorZero", &raw.context_keys.selector_zero)?,
             ctx_fallback_zero: hex_bytes("contextKeys.fallbackZero", &raw.context_keys.fallback_zero)?,
+            ps3_keys: match raw.ps3_session_keys {
+                None => None,
+                Some(k) => match (
+                    hex_bytes("ps3SessionKeys.skey0", &k.skey0)?,
+                    hex_bytes("ps3SessionKeys.skey1", &k.skey1)?,
+                    hex_bytes("ps3SessionKeys.skey2", &k.skey2)?,
+                ) {
+                    (Some(skey0), Some(skey1), Some(skey2)) => {
+                        Some(crate::ps3::Ps3SessionKeys { skey0, skey1, skey2 })
+                    }
+                    _ => None,
+                },
+            },
         })
+    }
+
+    /// The constants built into this crate (`data/interop-constants.json`).
+    #[cfg(feature = "bundled-constants")]
+    pub fn bundled() -> Self {
+        Self::parse(include_str!("../data/interop-constants.json")).expect("the bundled constants file is valid")
+    }
+
+    /// Whether the PS3 session keys are present.
+    pub fn has_ps3(&self) -> bool {
+        self.ps3_keys.is_some()
     }
 
     pub fn load(path: &Path) -> Result<Self, ConstantsError> {
@@ -168,7 +205,18 @@ pub(crate) mod tests {
             ctx_selector_one: Some([0xb1; 16]),
             ctx_selector_zero: Some([0xc1; 16]),
             ctx_fallback_zero: Some([0xd1; 16]),
+            ps3_keys: None,
         }
+    }
+
+    /// The built-in file loads and covers every console family.
+    #[cfg(feature = "bundled-constants")]
+    #[test]
+    fn the_bundled_constants_cover_ps5_ps4_and_ps3() {
+        let c = InteropConstants::bundled();
+        assert!(c.has_ps5(), "PS5 tables");
+        assert!(c.has_ps4(), "PS4 tables");
+        assert!(c.has_ps3(), "PS3 session keys");
     }
 
     #[test]

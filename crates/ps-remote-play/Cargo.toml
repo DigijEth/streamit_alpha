@@ -9,6 +9,7 @@ aes = "0.8"
 aes-gcm = "0.10"
 ctr = "0.9"
 cfb-mode = "0.8"
+cbc = "0.1"
 ofb = "0.6"
 hmac = "0.12"
 sha2 = "0.10"
@@ -23,3 +24,10 @@ serde_json = { workspace = true }
 [dev-dependencies]
 hex = "0.4"
 ghash = "0.5"
+
+[features]
+default = ["bundled-constants"]
+# Build Sony's interoperability constants (data/interop-constants.json) into
+# the crate, so Remote Play works without the user finding them. Without it,
+# the user supplies the file.
+bundled-constants = []

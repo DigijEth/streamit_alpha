@@ -9,11 +9,15 @@
 //! numbers in these docs (`spec §5.3`) refer to `ps5-remoteplay-v1-spec.md`
 //! there. No code from chiaki, chiaki-ng or any other client is used.
 //!
-//! # What is not in this crate
+//! # Sony's constants
 //!
-//! The protocol computes against fixed tables and keys from Sony's own
-//! client. They are **not shipped**; the user supplies them in a file
-//! ([`constants`]).
+//! The protocols compute against fixed tables and keys from Sony's own
+//! clients, identical for every console and account. They are built in
+//! (the default `bundled-constants` feature) and a user can override them
+//! with a file of their own ([`constants`]).
+//!
+//! PS3 Remote Play ([`ps3`]) is a separate, older protocol, learned from
+//! Open Remote Play's source.
 //!
 //! # Layout
 //!
@@ -31,6 +35,7 @@ pub mod control;
 pub mod discovery;
 pub mod registration;
 pub mod primitives;
+pub mod ps3;
 pub mod stream;
 
 /// Everything that can go wrong in this crate.
@@ -50,6 +55,10 @@ pub enum Error {
     BadMachineGuid,
     #[error("not a valid registration key (expected 8 hex digits)")]
     BadRegistKey,
+    #[error("the stream is not in the expected format")]
+    BadStream,
+    #[error("a key frame did not decrypt: the session keys are wrong")]
+    BadKey,
     #[error("network error: {0}")]
     Io(String),
 }

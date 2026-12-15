@@ -30,8 +30,17 @@ This repository builds two apps, and each entry says which one it affects:
   and PS4, the per-field context keys, the streaminfo IV, and pairing
   crypto for both routes: PIN (the 8-digit code on the console) and account
   (a PSN account ID, which can be entered by hand for offline jailbroken
-  consoles). Sony's tables and keys load from a user-supplied file
-  (`constants.rs`); none are shipped.
+  consoles).
+- **Client:** Sony's Remote Play constants (the PS4/PS5 tables and keys and
+  the three PS3 session keys, identical for every console) are built in, so
+  Remote Play works without the user finding them. A file of the user's own
+  can replace them; the `bundled-constants` build feature (on by default)
+  leaves them out.
+- **Client:** PS3 Remote Play in `ps-remote-play`: discovery (`SRCH`/`RESP`)
+  and Wake-on-LAN, the `PREMO` session request, session keys and auth
+  values, the chunked audio/video stream with key-frame and audio
+  decryption (H.264, MPEG-4, AAC, ATRAC3), and the controller-state cipher.
+  Learned from Open Remote Play; StreamIt's own Rust.
 - **Client:** **Channels** page (top nav, desktop). The first channel is
   **PlayStation Plus**: StreamIt opens Sony's PlayStation Plus app to stream
   PS Plus games from Sony's cloud. At startup it checks for
