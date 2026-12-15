@@ -186,7 +186,7 @@ mod tests {
         put32(&mut f, 0x34C, BASE + 0x3C8);
         f[0x3C8..0x3CE].copy_from_slice(b".data\0");
         put32(&mut f, 0x2040, 0x8000_000E); // ExAllocatePool: implemented
-        put32(&mut f, 0x2044, 0x8000_0001); // AvGetSavedDataAddress: not yet
+        put32(&mut f, 0x2044, 0x8000_0147); // XeLoadSection (327): not yet
         put32(&mut f, 0x2048, 0x8000_0FFF); // not a kernel export
         f
     }
@@ -200,9 +200,9 @@ mod tests {
         assert!(report.contains("\"Homebrew Demo\" (id ABCD0001), retail build"), "{report}");
         assert!(report.contains(".text"), "{report}");
         assert!(report.contains("Kernel imports: 3 (XBCL implements 1 of them)"), "{report}");
-        assert!(report.contains("ordinals: 14, 1, 4095"), "{report}");
+        assert!(report.contains("ordinals: 14, 327, 4095"), "{report}");
         assert!(report.contains("14  ExAllocatePool  [implemented]"), "{report}");
-        assert!(report.contains("1  AvGetSavedDataAddress  [missing]"), "{report}");
+        assert!(report.contains("327  XeLoadSection  [missing]"), "{report}");
         assert!(report.contains("<not a kernel export>"), "{report}");
     }
 
