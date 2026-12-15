@@ -1,4 +1,19 @@
 # Changelog
+
+All notable changes to StreamIt are recorded here. Every change gets an
+entry under **Unreleased** as it is made; when a release is cut, that section
+is renamed to the release's version and date.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Build**.
+
+This repository builds two apps, and each entry says which one it affects:
+**Server** (`crates/server`, `streamit_server.exe`, plus its tray app) and
+**Client** (`apps/frontend`, `streamit_client.exe`).
+
+## [Unreleased]
+
+### Added
 - **Server:** **the first 3D picture.** The 3D engine now draws triangles: it
   reads vertex arrays (floats, bytes, shorts), runs them through the chip's
   fixed-function transform (the composite matrix) or through a vertex program
@@ -21,9 +36,6 @@
   tests) and a faster path for the GPU model's per-pixel memory access (a
   cache of the last checked memory region). In a release build the homebrew's
   render loop now runs at well over 60 frames per second.
-
-All notable changes to StreamIt are recorded here. Every change gets an
-entry under **Unreleased** as it is made; when a release is cut, that section
 - **Server:** **USB gamepad.** The two USB host controllers now work (OpenHCI):
   they walk the endpoint and transfer lists the game's input library builds,
   perform control transfers (descriptors, set address, set configuration, the
@@ -37,18 +49,6 @@ entry under **Unreleased** as it is made; when a release is cut, that section
   the runner translates device addresses (ranges where the number means itself,
   the rest an offset into the RAM window) and keeps contiguous memory out of
   those ranges.
-is renamed to the release's version and date.
-
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Build**.
-
-This repository builds two apps, and each entry says which one it affects:
-**Server** (`crates/server`, `streamit_server.exe`, plus its tray app) and
-**Client** (`apps/frontend`, `streamit_client.exe`).
-
-## [Unreleased]
-
-### Added
 - **Docs:** `docs/XBCL_DESIGN.md`, the design for StreamIt's Xbox compatibility
   layer (XBCL, in Rust): a Wine-style layer that runs Xbox One/Series games the
   user owns on a Windows PC, powering a future Xbox channel. Covers scope,
