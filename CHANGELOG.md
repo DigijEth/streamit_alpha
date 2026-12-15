@@ -14,6 +14,14 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Client:** `crates/ps-remote-play`, StreamIt's own PlayStation Remote Play
+  client (PS4/PS5), started. Step 1 of 7 is in: the stream key agreement
+  (ECDH P-256/P-521 with signed keys), the per-direction key schedule, and
+  per-packet AES-CTR encryption with rotating GMAC authentication, plus the
+  session-control header cipher. Implemented in Rust from ripcord's published
+  protocol specification (Apache-2.0); no chiaki code. Sony's fixed protocol
+  values are not shipped: the user supplies them. 22 tests, against NIST
+  SP 800-38A and RFC 4231 vectors and the spec's rules.
 - **Client:** **Channels** page (top nav, desktop). The first channel is
   **PlayStation Plus**: StreamIt opens Sony's PlayStation Plus app to stream
   PS Plus games from Sony's cloud. At startup it checks for

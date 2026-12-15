@@ -21,6 +21,7 @@ members = [
     "crates/server",
     "crates/integration-tests",
     "crates/client-api",
+    "crates/ps-remote-play",
     "apps/frontend",
     "apps/tray",
 ]

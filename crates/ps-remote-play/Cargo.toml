@@ -1,0 +1,23 @@
+[package]
+name = "ps-remote-play"
+version.workspace = true
+edition.workspace = true
+description = "StreamIt's own PlayStation Remote Play client (PS4/PS5), implemented from ripcord's published protocol specification"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+ctr = "0.9"
+cfb-mode = "0.8"
+ofb = "0.6"
+hmac = "0.12"
+sha2 = "0.10"
+p256 = { version = "0.13", features = ["ecdh"] }
+p521 = { version = "0.13", features = ["ecdh"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+base64 = "0.22"
+thiserror = "1"
+
+[dev-dependencies]
+hex = "0.4"
+ghash = "0.5"
