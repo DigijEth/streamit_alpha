@@ -4,3 +4,5 @@
 /installer/bundled-deps/*.dll
 *.log
 data/
+# Remote Play constants are source data, not a runtime data folder.
+!crates/ps-remote-play/data/
