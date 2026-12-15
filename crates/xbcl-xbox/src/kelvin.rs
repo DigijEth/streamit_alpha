@@ -164,6 +164,10 @@ pub struct Kelvin {
     pending: Vec<crate::vsh::Output>,
     /// Triangles actually rasterised, and how many were skipped (off-screen or degenerate).
     pub triangles_drawn: u64,
+    /// The render target (offset, pitch, width, height) most recently drawn into.
+    pub last_target: (u32, u32, u32, u32),
+    /// Pixels written per colour-surface address, to see where a game really draws.
+    pub pixels_by_surface: std::collections::BTreeMap<u32, u64>,
     pub triangles_skipped: u64,
     /// Why triangles were skipped: behind the camera (w <= 0), degenerate, off-screen.
     pub skipped_behind: u64,
@@ -500,6 +504,10 @@ impl Kelvin {
             return;
         }
         self.triangles_drawn += 1;
+        self.last_target = (self.color_offset, self.pitch, width, height);
+        let drawn_before = self.triangles_drawn;
+        let _ = drawn_before;
+        *self.pixels_by_surface.entry(self.color_offset).or_insert(0) += ((max_x - min_x + 1) * (max_y - min_y + 1)) as u64;
         let format = self.color_format();
         let bpp = format.bytes_per_pixel();
         let base = RAM_WINDOW.wrapping_add(self.color_offset);

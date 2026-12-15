@@ -474,9 +474,9 @@ impl Nv2a {
         // averaged down 2x2 (the same picture a resolve would give).
         if let Some((fb, pitch)) = display {
             let blank = self.kelvin.read_frame_as(mem, crate::kelvin::ColorFormat::R5G6B5, fb & 0x03FF_FFFF, pitch, 640, 480).is_none_or(|f| f.rgba.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]));
-            let (w, h) = self.kelvin.size();
+            let (off, tp, w, h) = self.kelvin.last_target;
             if blank && w >= 1280 && h >= 960 {
-                if let Some(big) = self.kelvin.read_frame(mem, self.kelvin.color_offset, self.kelvin.pitch, w, h) {
+                if let Some(big) = self.kelvin.read_frame_as(mem, crate::kelvin::ColorFormat::A8R8G8B8, off, tp, w, h) {
                     let mut rgba = Vec::with_capacity(640 * 480 * 4);
                     for y in 0..480usize {
                         for x in 0..640usize {

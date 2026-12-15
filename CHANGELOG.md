@@ -14,6 +14,13 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the first picture from the retail dashboard. It renders into a
+  2x anti-aliased surface and then clears its bookkeeping, so the runner now
+  remembers the last surface drawn into and shows it averaged down to the
+  display size when the display buffer is empty. The result is the dashboard's
+  background with its ring-and-orb artwork and a title bar, but with wrong
+  colours (no lighting or texture-combiner stage yet) and no text; reports now
+  show pixels drawn per surface.
 - **Server:** the GPU model follows the published register and method map
   more closely: the texture pitch register is now the right one
   (`SET_TEXTURE_CONTROL1`, 0x1B10), the 2D surface and image-blit engines

@@ -843,6 +843,17 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let words = gpu.pramin_words(((ramht >> 12) & 0x1F) << 12, 24);
                 let _ = writeln!(out, "  instance memory {inst:#x}, RAMHT register {ramht:#x}, table words: {}", words.join(" "));
             }
+            let _ = writeln!(out, "  bounding-box pixels per colour surface: {:x?}", gpu.kelvin.pixels_by_surface);
+            {
+                let mem = HostMemory;
+                let (w, h) = gpu.kelvin.size();
+                if let Some(f) = gpu.kelvin.read_frame(&mem, gpu.kelvin.color_offset, gpu.kelvin.pitch, w, h) {
+                    let lit = f.rgba.chunks_exact(4).filter(|p| p[..3] != [0, 0, 0]).count();
+                    let _ = writeln!(out, "  render target {w}x{h}: {lit} non-black pixels of {}", w * h);
+                } else {
+                    let _ = writeln!(out, "  render target unreadable: {w}x{h} offset {:#x} pitch {}", gpu.kelvin.color_offset, gpu.kelvin.pitch);
+                }
+            }
             let _ = writeln!(out, "  image blits: {}", gpu.blits);
             let _ = writeln!(out, "  copy-engine copies: {}", gpu.copies);
             let _ = writeln!(out, "  display start addresses written: {:x?}", gpu.display_starts);
