@@ -14,6 +14,13 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the 3D engine now has the register combiners (the pixel-colour
+  stage: general stages and the final stage, with input mappings, dot
+  products, output scaling) and four independent texture stages. With them
+  the retail dashboard's picture shows real content: the "XBOX LIVE" and menu
+  labels appear over its artwork (washed out so far; blending and some
+  combiner modes are still approximations, marked in the code). Mounting
+  `Y=` as well as `C=` lets it find its own files.
 - **Server:** the first picture from the retail dashboard. It renders into a
   2x anti-aliased surface and then clears its bookkeeping, so the runner now
   remembers the last surface drawn into and shows it averaged down to the
