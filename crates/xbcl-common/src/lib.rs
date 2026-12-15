@@ -16,6 +16,7 @@
 
 pub mod detect;
 pub mod handles;
+pub mod package;
 pub mod pe;
 pub mod vfs;
 pub mod xbe;

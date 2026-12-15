@@ -88,6 +88,12 @@ This repository builds two apps, and each entry says which one it affects:
   homebrew program's 95 kernel imports. The critical-section header layout and
   thread ids are assumed, not yet checked against a real game; `Ke*` events,
   timers and DPCs are still to come.
+- **Server:** XBCL detection now recognises Xbox One dev-mode apps, which ship as
+  `.appx` / `.msix` (and bundle) packages rather than a GDK folder: a zip with
+  one of those extensions goes to the Xbox One / Series core. A file merely
+  named `.appx` that isn't a zip is not recognised. Checked against real
+  homebrew for each console (original Xbox, 360, Xbox One); the package contents are listed by `xbcl inspect`; running one is
+  still to come.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

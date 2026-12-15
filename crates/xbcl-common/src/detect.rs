@@ -50,6 +50,8 @@ pub enum Evidence {
     GdkConfig,
     DefaultXbe,
     DefaultXex,
+    /// An `.appx`/`.msix` package: how Xbox One dev-mode (UWP) apps ship.
+    UwpPackage,
 }
 
 /// A detection result.
@@ -97,6 +99,13 @@ pub fn detect_path(path: &Path) -> Option<Detected> {
         if let Some(found) = detect_header(&header) {
             return Some(found);
         }
+        // Xbox One homebrew and dev-mode apps are UWP packages: zip files (they
+        // start with "PK") named .appx/.msix or the bundle forms. Same x86-64
+        // family as GDK, so they land in the same core.
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if header.starts_with(b"PK") && matches!(ext.as_str(), "appx" | "msix" | "appxbundle" | "msixbundle") {
+            return Some(Detected { console: Console::Gdk, evidence: Evidence::UwpPackage });
+        }
         // A bare MZ executable is GDK only beside its package config.
         if header.starts_with(b"MZ") {
             let dir = path.parent()?;
@@ -136,6 +145,19 @@ mod tests {
         assert_eq!(detect_header(b"MZ\x90\0"), None, "a plain PC executable is not a console game");
         assert_eq!(detect_header(b"XB"), None, "too short");
         assert_eq!(detect_header(b""), None);
+    }
+
+    #[test]
+    fn uwp_packages_are_xbox_one_apps_but_only_if_they_are_zips() {
+        let dir = std::env::temp_dir().join(format!("xbcl-uwp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("game.appx");
+        std::fs::write(&good, b"PK\x03\x04rest").unwrap();
+        let fake = dir.join("fake.appx");
+        std::fs::write(&fake, b"not a zip").unwrap();
+        assert_eq!(detect_path(&good).map(|d| d.evidence), Some(Evidence::UwpPackage));
+        assert_eq!(detect_path(&fake), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub fn inspect(path: &Path) -> Result<String, String> {
             let _ = writeln!(out, "Console: {}", Console::Xbox360.name());
             let _ = writeln!(out, "Xbox 360 executables are recognised, but the 360 core and its PowerPC translator are not built yet.");
         }
+        Some(Console::Gdk) if data.starts_with(b"PK") => inspect_package(&data, &mut out)?,
         Some(Console::Gdk) => inspect_pe(&data, &mut out)?,
         None => return Err(format!("{} is not a recognised Xbox game file", target.display())),
     }
@@ -90,6 +91,20 @@ fn inspect_xbe(data: &[u8], out: &mut String) -> Result<(), String> {
         };
         let state = if is_implemented(ordinal) { "implemented" } else { "missing" };
         let _ = writeln!(out, "  {ordinal:>4}  {name}{abi}  [{state}]");
+    }
+    Ok(())
+}
+
+/// A UWP / MSIX package: list what's inside and point out the interesting files.
+fn inspect_package(data: &[u8], out: &mut String) -> Result<(), String> {
+    let entries = xbcl_common::package::list_entries(data)?;
+    let _ = writeln!(out, "Console: {} (UWP package)", Console::Gdk.name());
+    let total: u64 = entries.iter().map(|e| u64::from(e.size)).sum();
+    let _ = writeln!(out, "{} files, {} bytes unpacked", entries.len(), total);
+    let has_manifest = entries.iter().any(|e| e.name.eq_ignore_ascii_case("AppxManifest.xml"));
+    let _ = writeln!(out, "App manifest: {}", if has_manifest { "present" } else { "MISSING" });
+    for e in entries.iter().filter(|e| matches!(e.name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(), Some("exe" | "dll" | "winmd"))) {
+        let _ = writeln!(out, "  code: {} ({} bytes)", e.name, e.size);
     }
     Ok(())
 }
