@@ -51,6 +51,17 @@ pub struct InteropConstants {
     pub ps3_keys: Option<crate::ps3::Ps3SessionKeys>,
     /// The `Client-Type` value pairing declares: 64 hex digits, sent as text.
     pub client_type: Option<String>,
+    /// The PSN sign-in client of Sony's Remote Play app (`psnOauth`), for
+    /// "Sign in with PlayStation". `None`: sign-in is unavailable and the
+    /// account id is typed in.
+    pub psn_oauth: Option<PsnOauthClient>,
+}
+
+/// An OAuth client id and secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PsnOauthClient {
+    pub client_id: String,
+    pub client_secret: String,
 }
 
 /// Why a constants file could not be used.
@@ -80,6 +91,14 @@ struct RawFile {
     context_keys: RawContextKeys,
     ps3_session_keys: Option<RawPs3Keys>,
     client_type: Option<String>,
+    psn_oauth: Option<RawOauth>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOauth {
+    client_id: Option<String>,
+    client_secret: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +174,12 @@ impl InteropConstants {
                     Some(text)
                 }
             },
+            psn_oauth: raw.psn_oauth.and_then(|o| match (o.client_id, o.client_secret) {
+                (Some(id), Some(secret)) if !id.trim().is_empty() && !secret.trim().is_empty() => {
+                    Some(PsnOauthClient { client_id: id.trim().to_string(), client_secret: secret.trim().to_string() })
+                }
+                _ => None,
+            }),
         })
     }
 
@@ -223,7 +248,17 @@ pub(crate) mod tests {
             ctx_fallback_zero: Some([0xd1; 16]),
             ps3_keys: None,
             client_type: Some("ab".repeat(32)),
+            psn_oauth: Some(PsnOauthClient { client_id: "test-client".into(), client_secret: "test-secret".into() }),
         }
+    }
+
+    #[test]
+    fn the_psn_sign_in_client_is_optional() {
+        let with = InteropConstants::parse(r#"{"psnOauth":{"clientId":"a","clientSecret":"b"}}"#).unwrap();
+        assert_eq!(with.psn_oauth.unwrap().client_id, "a");
+        let empty = InteropConstants::parse(r#"{"psnOauth":{"clientId":"","clientSecret":"b"}}"#).unwrap();
+        assert!(empty.psn_oauth.is_none());
+        assert!(InteropConstants::parse("{}").unwrap().psn_oauth.is_none());
     }
 
     /// The built-in file loads and covers every console family.

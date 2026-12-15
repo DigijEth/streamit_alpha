@@ -8,6 +8,7 @@
 //! vendor's own app. PlayStation Plus is the first.
 
 mod launcher;
+mod remote_play;
 
 pub use launcher::detect_at_startup;
 
@@ -66,6 +67,7 @@ pub fn ChannelsPage() -> Element {
                     message.set(Some(Ok("Checked again.".to_string())));
                 },
             }
+            remote_play::RemotePlaySettings {}
         },
     };
 

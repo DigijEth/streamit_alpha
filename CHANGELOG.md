@@ -36,11 +36,19 @@ This repository builds two apps, and each entry says which one it affects:
   sign-in passcode, session ready, rest mode, resync on a garbled stream).
   Tested end to end against a simulated console on loopback.
 - **Client:** `ps-remote-play` pairing (`/sess/rgst`): the PIN route (the
-  8-digit code from Settings › System › Remote Play › Pair Device, plus
+  8-digit code from Settings âº System âº Remote Play âº Pair Device, plus
   the PSN account id) and the account route, and the pairing record it
   returns. `cargo run -p ps-remote-play --example pair -- <console ip> <PIN>
   <account id>` pairs and saves the record to the user's own config folder;
   nothing about a user's console is stored in the app.
+- **Client:** **Channels › Settings › PlayStation Remote Play**: finds PS5 and PS4
+  consoles on every network this PC is on (each network's own broadcast
+  address, so a VPN adapter can't swallow the search) and pairs with one:
+  the PIN from the console, and the account from **Sign in with PlayStation**
+  (Sony's own sign-in page in a StreamIt window) or typed in by hand for a
+  console that never signs in to PSN. Pairings are saved in the user's own
+  config folder. Sign-in needs Sony's Remote Play app sign-in client in the
+  constants file; without it the account id is typed in.
 - **Client:** `ps-remote-play` step 3: the session key derivation for PS5
   and PS4, the per-field context keys, the streaminfo IV, and pairing
   crypto for both routes: PIN (the 8-digit code on the console) and account
@@ -128,7 +136,7 @@ This repository builds two apps, and each entry says which one it affects:
   without the flag are still reached over HTTP.
 - **Server:** The tray's "Open Web UI" link uses `https://`.
 - **Client:** Core downloads run in the background, so the window no longer freezes while
-  a core installs. The button reads "Downloading core bundleâ¦" when a stable
+  a core installs. The button reads "Downloading core bundleÃ¢ÂÂ¦" when a stable
   install needs the one-time bundle download.
 - **Client:** macOS installs cores from nightly builds only, since libretro publishes no
   stable core bundle for macOS; the installer says so instead of offering a

@@ -165,6 +165,41 @@ pub fn discover(family: ConsoleFamily, wait: Duration) -> std::io::Result<Vec<(S
     discover_at(family, SocketAddr::from((Ipv4Addr::BROADCAST, family.discovery_port())), wait)
 }
 
+/// The broadcast address of every real IPv4 network this PC is on (not
+/// loopback, not link-local), plus `255.255.255.255`. Sending to each
+/// network's own broadcast address reaches the LAN even when a VPN or
+/// virtual adapter would take the all-networks broadcast elsewhere.
+pub fn broadcast_targets() -> Vec<Ipv4Addr> {
+    let mut targets = vec![Ipv4Addr::BROADCAST];
+    if let Ok(interfaces) = if_addrs::get_if_addrs() {
+        for iface in interfaces {
+            if let if_addrs::IfAddr::V4(v4) = iface.addr {
+                if v4.ip.is_loopback() || v4.ip.is_link_local() {
+                    continue;
+                }
+                let broadcast = v4.broadcast.unwrap_or_else(|| directed_broadcast(v4.ip, v4.netmask));
+                if !targets.contains(&broadcast) {
+                    targets.push(broadcast);
+                }
+            }
+        }
+    }
+    targets
+}
+
+/// `ip | !netmask`: a network's own broadcast address.
+pub fn directed_broadcast(ip: Ipv4Addr, netmask: Ipv4Addr) -> Ipv4Addr {
+    Ipv4Addr::from(u32::from(ip) | !u32::from(netmask))
+}
+
+/// [`discover`] on every network this PC is on ([`broadcast_targets`]).
+/// This is what the app uses.
+pub fn discover_all(family: ConsoleFamily, wait: Duration) -> std::io::Result<Vec<(SocketAddr, DiscoveryReply)>> {
+    let targets: Vec<SocketAddr> =
+        broadcast_targets().into_iter().map(|ip| SocketAddr::from((ip, family.discovery_port()))).collect();
+    discover_targets(family, &targets, wait)
+}
+
 /// Sends `SRCH` to `target` (a broadcast or one console's address) and
 /// collects replies for `wait`.
 pub fn discover_at(
@@ -172,9 +207,24 @@ pub fn discover_at(
     target: SocketAddr,
     wait: Duration,
 ) -> std::io::Result<Vec<(SocketAddr, DiscoveryReply)>> {
+    discover_targets(family, &[target], wait)
+}
+
+fn discover_targets(
+    family: ConsoleFamily,
+    targets: &[SocketAddr],
+    wait: Duration,
+) -> std::io::Result<Vec<(SocketAddr, DiscoveryReply)>> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
     socket.set_broadcast(true)?;
-    socket.send_to(&srch_request(family), target)?;
+    let mut sent = false;
+    for target in targets {
+        // One unreachable network must not stop the others.
+        sent |= socket.send_to(&srch_request(family), target).is_ok();
+    }
+    if !sent {
+        return Err(std::io::Error::new(std::io::ErrorKind::NetworkUnreachable, "no network to search"));
+    }
     let deadline = Instant::now() + wait;
     let mut found = Vec::new();
     let mut buf = [0u8; 2048];
@@ -253,6 +303,21 @@ mod tests {
         assert_eq!(reply.family(), Some(ConsoleFamily::Ps4));
         assert_eq!(parse_reply(b"not a reply"), None);
         assert_eq!(parse_reply(&[0xff, 0xfe]), None);
+    }
+
+    #[test]
+    fn directed_broadcasts_and_targets() {
+        assert_eq!(
+            directed_broadcast(Ipv4Addr::new(192, 168, 1, 23), Ipv4Addr::new(255, 255, 255, 0)),
+            Ipv4Addr::new(192, 168, 1, 255)
+        );
+        assert_eq!(
+            directed_broadcast(Ipv4Addr::new(10, 5, 0, 2), Ipv4Addr::new(255, 255, 0, 0)),
+            Ipv4Addr::new(10, 5, 255, 255)
+        );
+        let targets = broadcast_targets();
+        assert_eq!(targets[0], Ipv4Addr::BROADCAST);
+        assert!(targets.iter().all(|t| !t.is_loopback()));
     }
 
     #[test]

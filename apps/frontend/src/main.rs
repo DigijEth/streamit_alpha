@@ -31,8 +31,24 @@ mod theme;
 // filesystem to keep the pins in.
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
+// Desktop-only: "Sign in with PlayStation", for pairing a PS4/PS5.
+#[cfg(not(target_arch = "wasm32"))]
+mod psn_signin;
 
 fn main() {
+    // `--psn-signin <url>`: this process is the sign-in window the main app
+    // started (see `psn_signin`). Run only that, before anything else.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some(psn_signin::SWITCH) {
+            if let Some(url) = args.next() {
+                psn_signin::run_window(url);
+            }
+            return;
+        }
+    }
+
     // No panic hook was installed on web, so a Rust panic inside the WASM
     // produced zero console output and just silently halted execution
     // wherever it happened — indistinguishable from a hang. Install one so

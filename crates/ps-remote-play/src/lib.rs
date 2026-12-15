@@ -27,6 +27,7 @@
 //!   from rest mode (`WAKEUP`), for PS5 and PS4.
 //! - [`control`]: the encrypted HTTP header fields of session control
 //!   (spec §2.1) and the streaminfo cipher (§4.3).
+//! - [`psn`]: "Sign in with PlayStation", which gives pairing the account id.
 //! - [`pairing`]: pairing with a console (`/sess/rgst`), by PIN or account.
 //! - [`session`]: the `/sess/init` and `/sess/ctrl` handshake on TCP 9295
 //!   and the binary control channel after it.
@@ -41,6 +42,7 @@ pub mod registration;
 pub mod session;
 pub mod primitives;
 pub mod ps3;
+pub mod psn;
 pub mod stream;
 
 /// Everything that can go wrong in this crate.

@@ -2862,6 +2862,7 @@ dependencies = [
  "mdns-sd 0.13.11",
  "open",
  "openxr",
+ "ps-remote-play",
  "raw-window-handle 0.6.2",
  "reqwest 0.12.28",
  "serde",
@@ -6281,14 +6282,17 @@ dependencies = [
  "ghash",
  "hex",
  "hmac",
+ "if-addrs 0.13.4",
  "ofb",
  "p256",
  "p521",
  "rand_core 0.6.4",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 1.0.69",
+ "url",
 ]
 
 [[package]]
