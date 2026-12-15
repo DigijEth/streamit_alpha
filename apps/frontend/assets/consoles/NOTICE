@@ -1,0 +1,30 @@
+Console artwork credits
+=======================
+
+The PNG files in this directory are console icons from the "systematic" icon
+set of libretro's RetroArch assets:
+
+  Source:   https://github.com/libretro/retroarch-assets
+            xmb/systematic/png/<playlist name>.png
+            at commit db933ee9290ddb6d4c599d9aa7240643292413a7
+  Creator:  the RetroArch assets contributors (libretro)
+  Licence:  Creative Commons Attribution 4.0 International (CC BY 4.0)
+            https://creativecommons.org/licenses/by/4.0/
+  Changes:  none; files are renamed only.
+
+  nes.png        Nintendo - Nintendo Entertainment System.png
+  snes.png       Nintendo - Super Nintendo Entertainment System.png
+  n64.png        Nintendo - Nintendo 64.png
+  gameboy.png    Nintendo - Game Boy.png
+  gba.png        Nintendo - Game Boy Advance.png
+  gamecube.png   Nintendo - GameCube.png
+  ps1.png        Sony - PlayStation.png
+  ps2.png        Sony - PlayStation 2.png
+  psp.png        Sony - PlayStation Portable.png
+  genesis.png    Sega - Mega Drive - Genesis.png
+  saturn.png     Sega - Saturn.png
+  dreamcast.png  Sega - Dreamcast.png
+  atari2600.png  Atari - 2600.png
+
+The client also shows this attribution in the footer of the Cores store
+(My Games > Cores).

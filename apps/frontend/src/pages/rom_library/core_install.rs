@@ -12,21 +12,31 @@
 //! The acknowledgement is required rather than dismissable-by-ignoring: a
 //! notice nobody has to read is decoration. It is asked once and remembered
 //! beside the cores themselves.
+//!
+//! # Logic here, presentation in the store
+//!
+//! This module is the installer: the buildbot download (stable bundle or
+//! nightly zip), the remembered channel choice, the acknowledgement and the
+//! install-from-file copy. The **Cores** tab (`super::core_store`) is what
+//! puts them on screen, so the install path is the same whichever card or
+//! toolbar button started it.
 
 use std::path::{Path, PathBuf};
 
 use api_types::RomSystem;
-use dioxus::prelude::*;
+#[cfg(test)]
+use streamit_emulation::buildbot_core;
 use streamit_emulation::{
-    buildbot_core, buildbot_core_on, extract_from_bundle, stable_available, BuildbotCore,
-    BundleError, CoreChannel, CoreFetcher, CoreSource, LATEST_STABLE,
+    buildbot_core_on, extract_from_bundle, stable_available, BuildbotCore, BundleError,
+    CoreChannel, CoreFetcher, CoreSource,
 };
 
 use super::plugin_paths::EmulationHome;
+#[cfg(test)]
 use super::systems;
 
 /// The file extension a libretro core has on this platform.
-const CORE_EXTENSION: &str = if cfg!(windows) {
+pub(super) const CORE_EXTENSION: &str = if cfg!(windows) {
     "dll"
 } else if cfg!(target_os = "macos") {
     "dylib"
@@ -35,7 +45,7 @@ const CORE_EXTENSION: &str = if cfg!(windows) {
 };
 
 /// Every console the library can hold, in the order they are offered.
-const SYSTEMS: &[RomSystem] = &[
+pub(super) const SYSTEMS: &[RomSystem] = &[
     RomSystem::Nes,
     RomSystem::Snes,
     RomSystem::N64,
@@ -181,7 +191,7 @@ fn channel_path(home: &EmulationHome) -> PathBuf {
 /// The channel installs use. Stable unless the user opted into nightlies —
 /// or unless this platform has no stable bundle (macOS), where nightly is
 /// the only channel there is.
-fn load_channel(home: &EmulationHome) -> CoreChannel {
+pub(super) fn load_channel(home: &EmulationHome) -> CoreChannel {
     if !stable_available() {
         return CoreChannel::Nightly;
     }
@@ -191,7 +201,7 @@ fn load_channel(home: &EmulationHome) -> CoreChannel {
     }
 }
 
-fn save_channel(home: &EmulationHome, channel: CoreChannel) -> Result<(), String> {
+pub(super) fn save_channel(home: &EmulationHome, channel: CoreChannel) -> Result<(), String> {
     std::fs::create_dir_all(home.root()).map_err(|err| err.to_string())?;
     let text = match channel {
         CoreChannel::Stable => "stable",
@@ -202,7 +212,7 @@ fn save_channel(home: &EmulationHome, channel: CoreChannel) -> Result<(), String
 
 /// Whether installing this core on this channel will first download a stable
 /// bundle — the one slow case, worth saying so on the button.
-fn needs_bundle_download(home: &EmulationHome, request: &BuildbotCore) -> bool {
+pub(super) fn needs_bundle_download(home: &EmulationHome, request: &BuildbotCore) -> bool {
     match &request.source {
         CoreSource::StableBundle(bundle) => !BuildbotFetcher::new(home)
             .bundle_cache
@@ -216,6 +226,7 @@ fn needs_bundle_download(home: &EmulationHome, request: &BuildbotCore) -> bool {
 ///
 /// The file name is the same whichever channel installed it, so the default
 /// resolution is enough to find it.
+#[cfg(test)]
 fn is_installed(home: &EmulationHome, short_name: &str) -> bool {
     match buildbot_core(short_name) {
         Some(request) => home.cores().join(request.archive_member).is_file(),
@@ -225,7 +236,7 @@ fn is_installed(home: &EmulationHome, short_name: &str) -> bool {
 
 /// Downloads one core into the cores directory. Blocking — run it off the UI
 /// thread.
-fn download_core(
+pub(super) fn download_core(
     home: &EmulationHome,
     short_name: &str,
     channel: CoreChannel,
@@ -253,11 +264,11 @@ fn acknowledgement_path(home: &EmulationHome) -> PathBuf {
     home.root().join("core-notice-acknowledged")
 }
 
-fn is_acknowledged(home: &EmulationHome) -> bool {
+pub(super) fn is_acknowledged(home: &EmulationHome) -> bool {
     acknowledgement_path(home).exists()
 }
 
-fn acknowledge(home: &EmulationHome) -> Result<(), String> {
+pub(super) fn acknowledge(home: &EmulationHome) -> Result<(), String> {
     let path = acknowledgement_path(home);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
@@ -266,7 +277,7 @@ fn acknowledge(home: &EmulationHome) -> Result<(), String> {
 }
 
 /// Cores already installed, by filename.
-fn installed_cores(home: &EmulationHome) -> Vec<String> {
+pub(super) fn installed_cores(home: &EmulationHome) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(home.cores()) else {
         return Vec::new();
     };
@@ -289,7 +300,7 @@ fn installed_cores(home: &EmulationHome) -> Vec<String> {
 /// A plain copy is all "installing" is: the emulation host loads whatever
 /// libretro cores sit in that directory, so putting the file there is the
 /// entire operation.
-fn install_from_path(home: &EmulationHome, source: &Path) -> Result<String, String> {
+pub(super) fn install_from_path(home: &EmulationHome, source: &Path) -> Result<String, String> {
     let name = source
         .file_name()
         .and_then(|name| name.to_str())
@@ -308,251 +319,6 @@ fn install_from_path(home: &EmulationHome, source: &Path) -> Result<String, Stri
     let target = home.cores().join(name);
     std::fs::copy(source, &target).map_err(|err| format!("Could not copy {name}: {err}"))?;
     Ok(name.to_string())
-}
-
-#[component]
-pub fn CoreInstallSection() -> Element {
-    let home = EmulationHome::locate();
-    let mut acknowledged = use_signal({
-        let home = home.clone();
-        move || is_acknowledged(&home)
-    });
-    let mut cores = use_signal({
-        let home = home.clone();
-        move || installed_cores(&home)
-    });
-    let mut error = use_signal(|| None::<String>);
-    // Which core is downloading, so one button can say so and the rest
-    // disable rather than queueing several downloads at once.
-    let mut busy = use_signal(|| None::<String>);
-    let mut path_input = use_signal(String::new);
-    let mut channel = use_signal({
-        let home = home.clone();
-        move || load_channel(&home)
-    });
-    let can_choose_channel = stable_available();
-
-    let placeholder = format!("Path to a .{CORE_EXTENSION} core");
-    let hint = format!(
-        "For a platform with no published build, or a core you built yourself. Point \
-         this at a libretro core (a .{CORE_EXTENSION} file) and it is copied into your \
-         cores folder."
-    );
-
-    rsx! {
-        section { class: "core-install",
-            h2 { class: "rom-group-heading", "Emulator cores" }
-
-            if !*acknowledged.read() {
-                div { class: "core-notice", role: "note",
-                    h3 { "Before you add a core" }
-                    p {
-                        "StreamIt includes no emulator cores, games, BIOS or firmware. Cores are "
-                        "downloaded from the libretro project when you ask for one; games are "
-                        "never downloaded for you."
-                    }
-                    p {
-                        "Use it with games you own and with homebrew. Downloading games you "
-                        "do not own is copyright infringement in most countries, whether or "
-                        "not you own the original hardware."
-                    }
-                    button {
-                        class: "btn-primary",
-                        r#type: "button",
-                        onclick: {
-                            let home = home.clone();
-                            move |_| match acknowledge(&home) {
-                                Ok(()) => {
-                                    acknowledged.set(true);
-                                    error.set(None);
-                                }
-                                Err(err) => error.set(Some(err)),
-                            }
-                        },
-                        "I understand"
-                    }
-                }
-            } else {
-                p { class: "rom-empty-hint",
-                    "Pick a console and install a core for it. Cores are downloaded from "
-                    "the libretro project's own builds for this platform — games, BIOS and "
-                    "firmware never are."
-                }
-
-                if can_choose_channel {
-                    label { class: "core-channel",
-                        input {
-                            r#type: "checkbox",
-                            checked: *channel.read() == CoreChannel::Nightly,
-                            disabled: busy.read().is_some(),
-                            onchange: {
-                                let home = home.clone();
-                                move |evt: FormEvent| {
-                                    let next = if evt.checked() {
-                                        CoreChannel::Nightly
-                                    } else {
-                                        CoreChannel::Stable
-                                    };
-                                    channel.set(next);
-                                    if let Err(err) = save_channel(&home, next) {
-                                        error.set(Some(format!("Could not remember that choice: {err}")));
-                                    }
-                                }
-                            },
-                        }
-                        span { "Use nightly builds" }
-                    }
-                    p { class: "rom-empty-hint core-channel-hint",
-                        if *channel.read() == CoreChannel::Stable {
-                            "Installing from RetroArch {LATEST_STABLE} stable. libretro publishes \
-                             stable cores only as one bundle (about 230 MB), so the first stable \
-                             install downloads it once; every install after that is taken from \
-                             the saved copy."
-                        } else {
-                            "Installing the latest nightly builds — newer fixes, less tested. \
-                             Each core is its own small download."
-                        }
-                    }
-                } else {
-                    p { class: "rom-empty-hint core-channel-hint",
-                        "libretro publishes no stable core bundle for this platform, so cores \
-                         install from the latest nightly builds."
-                    }
-                }
-
-                for system in SYSTEMS.iter() {
-                    {
-                        let candidates = systems::core_candidates(system);
-                        let label = systems::label(system);
-                        rsx! {
-                            section { class: "core-system",
-                                h3 { class: "core-system-name", "{label}" }
-                                div { class: "core-choices",
-                                    for short_name in candidates.iter() {
-                                        {
-                                            let name = *short_name;
-                                            let installed = is_installed(&home, name);
-                                            let working = busy.read().as_deref() == Some(name);
-                                            let chosen = *channel.read();
-                                            let resolved = buildbot_core_on(name, chosen);
-                                            let archived = resolved.as_ref().and_then(|core| match &core.source {
-                                                CoreSource::StableBundle(bundle) if bundle.archived => {
-                                                    Some(bundle.version.clone())
-                                                }
-                                                _ => None,
-                                            });
-                                            let big_download = resolved
-                                                .as_ref()
-                                                .is_some_and(|core| needs_bundle_download(&home, core));
-                                            let home = home.clone();
-                                            rsx! {
-                                                div { class: "core-choice",
-                                                    span { class: "core-choice-name", "{name}" }
-                                                    if let Some(version) = archived {
-                                                        span {
-                                                            class: "core-choice-tag",
-                                                            title: "No longer published by libretro; installed from an archived stable release.",
-                                                            "Archived · RetroArch {version}"
-                                                        }
-                                                    }
-                                                    if installed {
-                                                        span { class: "core-choice-state", "Installed" }
-                                                    } else {
-                                                        button {
-                                                            class: "btn-secondary core-choice-get",
-                                                            r#type: "button",
-                                                            disabled: busy.read().is_some(),
-                                                            onclick: move |_| {
-                                                                busy.set(Some(name.to_string()));
-                                                                error.set(None);
-                                                                let home = home.clone();
-                                                                // Off the UI thread: a first stable
-                                                                // install is a 230 MB download, and even
-                                                                // a nightly zip shouldn't freeze the window.
-                                                                spawn(async move {
-                                                                    let worker_home = home.clone();
-                                                                    let result = tokio::task::spawn_blocking(move || {
-                                                                        download_core(&worker_home, name, chosen)
-                                                                    })
-                                                                    .await
-                                                                    .unwrap_or_else(|err| {
-                                                                        Err(format!("The install of {name} stopped unexpectedly: {err}"))
-                                                                    });
-                                                                    match result {
-                                                                        Ok(_) => cores.set(installed_cores(&home)),
-                                                                        Err(err) => error.set(Some(err)),
-                                                                    }
-                                                                    busy.set(None);
-                                                                });
-                                                            },
-                                                            {
-                                                                match (working, big_download) {
-                                                                    (true, true) => "Downloading core bundle…",
-                                                                    (true, false) => "Downloading…",
-                                                                    (false, _) => "Install",
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                details { class: "core-manual",
-                    summary { "Install a core from a file instead" }
-                    p { class: "rom-empty-hint", "{hint}" }
-                    input {
-                        class: "core-path-input",
-                        placeholder: "{placeholder}",
-                        value: "{path_input}",
-                        oninput: move |evt| path_input.set(evt.value()),
-                    }
-                    button {
-                        class: "btn-secondary",
-                        r#type: "button",
-                        onclick: {
-                            let home = home.clone();
-                            move |_| {
-                                let raw = path_input.read().trim().to_string();
-                                if raw.is_empty() {
-                                    error.set(Some("Enter the path to a core file.".to_string()));
-                                    return;
-                                }
-                                match install_from_path(&home, Path::new(&raw)) {
-                                    Ok(_) => {
-                                        error.set(None);
-                                        path_input.set(String::new());
-                                        cores.set(installed_cores(&home));
-                                    }
-                                    Err(err) => error.set(Some(err)),
-                                }
-                            }
-                        },
-                        "Install from file"
-                    }
-                }
-
-                if !cores.read().is_empty() {
-                    h3 { class: "core-system-name", "Installed" }
-                    ul { class: "core-list",
-                        for name in cores.read().iter() {
-                            li { class: "core-list-item", "{name}" }
-                        }
-                    }
-                }
-            }
-
-            if let Some(msg) = error.read().as_ref() {
-                p { class: "error", "{msg}" }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

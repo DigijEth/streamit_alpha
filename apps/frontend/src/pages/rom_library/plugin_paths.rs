@@ -8,6 +8,8 @@
 //! <root>/cores     libretro cores the user installed
 //! <root>/system    BIOS and firmware the user supplied
 //! <root>/roms      images fetched from the StreamIt server (this crate)
+//! <root>/config    per-core settings, laid out as RetroArch lays them out
+//! <root>/cheats    cheat files, one folder per core
 //! ```
 //!
 //! Reproducing it is a compromise, and a deliberate one. The page has to name
@@ -88,6 +90,20 @@ impl EmulationHome {
         self.root().join("roms")
     }
 
+    /// Per-core settings: `config/<core library name>/<name>.opt` for the
+    /// core's own options (RetroArch's file and layout, see
+    /// `streamit_emulation::core_options`) and the client's own per-core
+    /// settings beside it.
+    pub fn config(&self) -> PathBuf {
+        self.root().join("config")
+    }
+
+    /// The default home for cheat files, one folder per core; a per-core
+    /// setting can point a core somewhere else.
+    pub fn cheats(&self) -> PathBuf {
+        self.root().join("cheats")
+    }
+
     /// Creates the directories a user is expected to drop files into, so a
     /// first run has somewhere obvious to put a core and a BIOS instead of the
     /// page naming a path that does not exist.
@@ -141,6 +157,8 @@ mod tests {
         assert_eq!(home.cores(), Path::new("/opt/streamit/cores"));
         assert_eq!(home.system(), Path::new("/opt/streamit/system"));
         assert_eq!(home.roms(), Path::new("/opt/streamit/roms"));
+        assert_eq!(home.config(), Path::new("/opt/streamit/config"));
+        assert_eq!(home.cheats(), Path::new("/opt/streamit/cheats"));
     }
 
     /// A fresh install with no environment at all still has to resolve to

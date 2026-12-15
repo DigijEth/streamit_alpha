@@ -14,6 +14,28 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Client:** **My Games** now has two tabs, **Library** (the game grid, as
+  before) and **Cores**. `/games?tab=cores` opens the Cores tab directly.
+- **Client:** The **Cores** tab is a store with one card per offered core:
+  console artwork, the core's name, consoles, description, authors, licence,
+  BIOS status ("BIOS: 2 of 4 found", required and optional told apart, files
+  checked against the known-good MD5), and a Stable / Nightly / Archived
+  badge. Filter by console or search by name, console or author. The
+  nightly checkbox and **Install from file** are in the store's toolbar.
+  Installed cores show a **Settings** button in place of Install; cores in the
+  cores folder that the store does not offer are listed below the grid.
+- **Client:** Per-core **settings window** with Video, Sound, BIOS, Hacks &
+  fixes, Cheats and Advanced tabs. The core's own options are read from the
+  installed core itself and saved in RetroArch's format
+  (`config/<core>/<core>.opt` in the emulation folder), so settings carry
+  over to and from RetroArch. StreamIt's own per-core settings (aspect ratio,
+  integer scaling, vsync, volume, audio latency, cheats and cheat folder,
+  automatic per-game fixes) are saved beside it in `streamit-core.json`. The
+  BIOS tab lists every file the core looks for, with its status and a button
+  to open the BIOS folder. Settings apply when a game is launched; this build
+  cannot launch games yet, and the window says so.
+- **Client:** Console artwork from libretro's retroarch-assets (CC BY 4.0),
+  credited in the store footer and in `apps/frontend/assets/consoles/NOTICE`.
 - **Client:** Emulator cores now install from **RetroArch stable** by default (currently
   1.22.2), one core at a time. libretro only publishes stable cores as a single
   ~230 MB bundle, so the first stable install downloads that bundle once and
@@ -41,6 +63,9 @@ This repository builds two apps, and each entry says which one it affects:
   first contact, as in setup).
 
 ### Changed
+- **Client:** The core installer no longer sits on the games screen; it is the
+  **Cores** tab of My Games. Installing (stable bundle or nightly), the
+  one-time notice and install-from-file work as before.
 - **Both:** **HTTPS is now the default.** The server always serves HTTPS with
   its self-signed certificate, in local mode as well as external. Plain
   `http://` requests to the same port are redirected to `https://`. External
@@ -75,6 +100,9 @@ This repository builds two apps, and each entry says which one it affects:
   folder was missing at build time and still reported success, so the
   installed app showed plain black text on white. The assets are now
   required; the installer will not build without them.
+- **Client:** An older copy of the client in Program Files that was never
+  registered as installed survived upgrades and could open as the unstyled
+  app. The client installer now finds such a copy and offers to remove it.
 - **Client:** A core-installer test wrote a fake `snes9x` core into the real
   emulation folder of the machine running the tests. Tests now use a
   temporary folder.

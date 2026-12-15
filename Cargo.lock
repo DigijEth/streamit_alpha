@@ -7930,6 +7930,7 @@ name = "streamit-emulation"
 version = "0.1.0"
 dependencies = [
  "libretro-sys",
+ "md-5",
  "sevenz-rust2",
  "thiserror 1.0.69",
 ]

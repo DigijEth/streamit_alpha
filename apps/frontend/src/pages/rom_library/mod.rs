@@ -58,9 +58,43 @@ use launch::{human_bytes, LaunchEvent, LaunchFailure, LaunchHandle, LaunchJob, P
 use plugin_paths::EmulationHome;
 
 mod core_install;
+mod core_settings;
+mod core_store;
 mod installed;
-use core_install::CoreInstallSection;
+use core_store::CoreStore;
 use installed::InstalledGamesSection;
+
+use crate::route::Route;
+
+/// The two tabs of My Games.
+///
+/// Carried in the URL (`/games?tab=cores`) rather than in a local signal, so
+/// the store can be linked to directly — a launch that fails for want of a
+/// core can send the user straight to it — and so Back returns to the tab
+/// the user came from. Anything other than `cores` is the library, which
+/// keeps `/games` itself meaning what it always has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GamesTab {
+    Library,
+    Cores,
+}
+
+impl GamesTab {
+    fn from_query(tab: &str) -> GamesTab {
+        if tab.eq_ignore_ascii_case("cores") {
+            GamesTab::Cores
+        } else {
+            GamesTab::Library
+        }
+    }
+
+    fn query(self) -> String {
+        match self {
+            GamesTab::Library => String::new(),
+            GamesTab::Cores => "cores".to_string(),
+        }
+    }
+}
 
 /// One row of the server's listing, in the form the page passes around.
 ///
@@ -134,8 +168,10 @@ struct ActiveLaunch {
 }
 
 #[component]
-pub fn RomLibraryPage() -> Element {
+pub fn RomLibraryPage(tab: String) -> Element {
     let auth = use_auth();
+    let navigator = use_navigator();
+    let current_tab = GamesTab::from_query(&tab);
 
     // The ROM library's id is not known statically, so it is resolved from the
     // library list first and the ROM listing chains off it — same two-step as
@@ -313,42 +349,19 @@ pub fn RomLibraryPage() -> Element {
 
     let panel = active.read().clone();
 
-    rsx! {
-        div { class: "page",
-            header { class: "rom-page-header",
-                h1 { "Games" }
-                p { class: "rom-page-subtitle",
-                    "Your ROM library, streamed from your server. Press play and the image \
-                     downloads, the right settings load and the game starts — a large disc \
-                     begins before its download has finished."
-                }
-            }
+    // The Library tab — the game grid exactly as it was before the page had
+    // tabs. Built ahead of the page so the page itself reads as header, tab
+    // bar, then whichever tab is showing.
+    let library_tab = rsx! {
+        // Games this machine already has, when the setting is on. Listed
+        // above the ROM library because on a handheld they are the ones
+        // most likely to be launched.
+        InstalledGamesSection {}
 
-            // Games this machine already has, when the setting is on. Listed
-            // above the ROM library because on a handheld they are the ones
-            // most likely to be launched.
-            InstalledGamesSection {}
-
-            // Without a core nothing in the library can start, so the way to
-            // add one lives on the same page as the games it enables.
-            CoreInstallSection {}
-
-            if let Some(state) = panel {
-                LaunchPanel {
-                    state,
-                    on_dismiss: move |_| {
-                        if let Some(running) = handle.borrow_mut().take() {
-                            running.cancel();
-                        }
-                        active.set(None);
-                    },
-                }
-            }
-
-            // `browse-filters` first: this is the same search-plus-filter row
-            // the movie and show pages use, so it takes their layout rather
-            // than restating it, and `rom-toolbar` adds only what is different.
-            div { class: "browse-filters rom-toolbar",
+        // `browse-filters` first: this is the same search-plus-filter row
+        // the movie and show pages use, so it takes their layout rather
+        // than restating it, and `rom-toolbar` adds only what is different.
+        div { class: "browse-filters rom-toolbar",
                 input {
                     class: "filter-search",
                     r#type: "search",
@@ -476,6 +489,59 @@ pub fn RomLibraryPage() -> Element {
                     }
                 }
             }}
+    };
+
+    rsx! {
+        div { class: "page",
+            header { class: "rom-page-header",
+                h1 { "Games" }
+                p { class: "rom-page-subtitle",
+                    "Your ROM library, streamed from your server. Press play and the image \
+                     downloads, the right settings load and the game starts — a large disc \
+                     begins before its download has finished."
+                }
+            }
+
+            nav { class: "games-tabs", role: "tablist", "aria-label": "My Games",
+                for (which, label) in [(GamesTab::Library, "Library"), (GamesTab::Cores, "Cores")] {
+                    button {
+                        key: "{label}",
+                        r#type: "button",
+                        role: "tab",
+                        class: if which == current_tab { "games-tab active" } else { "games-tab" },
+                        "aria-selected": if which == current_tab { "true" } else { "false" },
+                        onclick: move |_| {
+                            // `replace`, not `push`: switching tabs is not a
+                            // page the user would expect Back to step through.
+                            navigator.replace(Route::RomLibrary { tab: which.query() });
+                        },
+                        "{label}"
+                    }
+                }
+            }
+
+            // The launch in progress stays visible on both tabs: switching to
+            // the store mid-download does not stop the download, so it should
+            // not hide it either.
+            if let Some(state) = panel {
+                LaunchPanel {
+                    state,
+                    on_dismiss: move |_| {
+                        if let Some(running) = handle.borrow_mut().take() {
+                            running.cancel();
+                        }
+                        active.set(None);
+                    },
+                }
+            }
+
+            // Without a core nothing in the library can start, so the store
+            // that adds one is a tab of the same page as the games it enables.
+            if current_tab == GamesTab::Cores {
+                CoreStore {}
+            } else {
+                {library_tab}
+            }
         }
     }
 }
@@ -829,6 +895,20 @@ mod tests {
             size_bytes: 1024,
             content_hash: "a".repeat(64),
             identified: false,
+        }
+    }
+
+    /// `/games` with no query, or any query other than `cores`, must keep
+    /// meaning the library — old links and the nav entry depend on it.
+    #[test]
+    fn only_tab_cores_opens_the_store() {
+        assert_eq!(GamesTab::from_query(""), GamesTab::Library);
+        assert_eq!(GamesTab::from_query("library"), GamesTab::Library);
+        assert_eq!(GamesTab::from_query("nonsense"), GamesTab::Library);
+        assert_eq!(GamesTab::from_query("cores"), GamesTab::Cores);
+        assert_eq!(GamesTab::from_query("Cores"), GamesTab::Cores);
+        for tab in [GamesTab::Library, GamesTab::Cores] {
+            assert_eq!(GamesTab::from_query(&tab.query()), tab);
         }
     }
 

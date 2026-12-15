@@ -182,7 +182,7 @@ pub fn AppShell() -> Element {
 #[component]
 fn GamesNavLink() -> Element {
     rsx! {
-        Link { class: "top-nav-link", to: Route::RomLibrary {}, "My Games" }
+        Link { class: "top-nav-link", to: Route::RomLibrary { tab: String::new() }, "My Games" }
     }
 }
 

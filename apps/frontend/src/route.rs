@@ -253,9 +253,12 @@ pub enum Route {
         /// single `#[route]` and leaves the enclosing `#[layout(AppShell)]`
         /// block (opened on `Home`, closed by the `#[end_layout]` below)
         /// untouched on both targets.
+        ///
+        /// `tab` picks the page's tab: `/games?tab=cores` opens the core
+        /// store directly, anything else (including no query) the library.
         #[cfg(not(target_arch = "wasm32"))]
-        #[route("/games", RomLibraryPage)]
-        RomLibrary {},
+        #[route("/games?:tab", RomLibraryPage)]
+        RomLibrary { tab: String },
         /// The same path on the web build, serving the browse-only view: the
         /// library lives on the server, so the admin UI can show what is in
         /// it even though a browser cannot run any of it.

@@ -21,6 +21,7 @@
 //! empty.
 
 use api_types::RomSystem;
+use dioxus::prelude::{asset, manganis, Asset};
 
 /// The system's name as a person says it, rather than its wire token.
 pub fn label(system: &RomSystem) -> String {
@@ -124,6 +125,49 @@ pub fn core_candidates(system: &RomSystem) -> &'static [&'static str] {
         // empty list produces an honest "no core matched" rather than a
         // confident wrong suggestion.
         RomSystem::Other(_) => &[],
+    }
+}
+
+/// The console's picture, for the core store's cards.
+///
+/// These are libretro's "systematic" console icons from
+/// `libretro/retroarch-assets` (`xmb/systematic/png/<playlist name>.png`,
+/// CC BY 4.0 — the store credits them in its footer, and the repository's
+/// NOTICE file records the source). Only the consoles the store offers are
+/// bundled. libretro publishes no per-core logos, which is why a card is
+/// console art plus the core's name rather than a brand mark.
+///
+/// `None` for a console with no bundled picture; the card then shows the
+/// console's name in the art slot instead.
+pub fn console_art(system: &RomSystem) -> Option<Asset> {
+    const NES: Asset = asset!("/assets/consoles/nes.png");
+    const SNES: Asset = asset!("/assets/consoles/snes.png");
+    const N64: Asset = asset!("/assets/consoles/n64.png");
+    const GAME_BOY: Asset = asset!("/assets/consoles/gameboy.png");
+    const GBA: Asset = asset!("/assets/consoles/gba.png");
+    const GAMECUBE: Asset = asset!("/assets/consoles/gamecube.png");
+    const PS1: Asset = asset!("/assets/consoles/ps1.png");
+    const PS2: Asset = asset!("/assets/consoles/ps2.png");
+    const PSP: Asset = asset!("/assets/consoles/psp.png");
+    const GENESIS: Asset = asset!("/assets/consoles/genesis.png");
+    const SATURN: Asset = asset!("/assets/consoles/saturn.png");
+    const DREAMCAST: Asset = asset!("/assets/consoles/dreamcast.png");
+    const ATARI_2600: Asset = asset!("/assets/consoles/atari2600.png");
+    match system {
+        RomSystem::Nes => Some(NES),
+        RomSystem::Snes => Some(SNES),
+        RomSystem::N64 | RomSystem::Nintendo64 => Some(N64),
+        RomSystem::GameBoy | RomSystem::GameBoyColor => Some(GAME_BOY),
+        RomSystem::GameBoyAdvance => Some(GBA),
+        RomSystem::GameCube => Some(GAMECUBE),
+        RomSystem::Ps1 => Some(PS1),
+        RomSystem::Ps2 => Some(PS2),
+        RomSystem::Psp => Some(PSP),
+        RomSystem::Genesis => Some(GENESIS),
+        RomSystem::Saturn => Some(SATURN),
+        RomSystem::Dreamcast => Some(DREAMCAST),
+        RomSystem::Atari2600 => Some(ATARI_2600),
+        RomSystem::Wii | RomSystem::MasterSystem | RomSystem::Other(_) => None,
     }
 }
 

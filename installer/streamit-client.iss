@@ -151,12 +151,41 @@ begin
   Result := sUnInstallString;
 end;
 
+// A copy of the client in Program Files with no uninstaller next to it was
+// put there without this installer (or its registration was lost), so the
+// registry lookup above never finds it. It stays on disk beside the new
+// install and, being older, can open as the unstyled app. Offer to remove
+// it; deleting from Program Files needs admin rights, so this asks Windows
+// for them only when such a copy exists.
+procedure RemoveUnregisteredCopy();
+var
+  sDir: String;
+  iResultCode: Integer;
+begin
+  sDir := ExpandConstant('{commonpf64}\{#MyAppName}');
+  if FileExists(sDir + '\{#MyAppExeName}') and not FileExists(sDir + '\unins000.exe') then
+  begin
+    if MsgBox('An older copy of StreamIt is in ' + sDir + '.' + #13#10 + #13#10 +
+              'It was not installed by this installer and will not be updated. ' +
+              'Remove it so only the new version is left?' + #13#10 + #13#10 +
+              'Windows will ask for permission.',
+              mbConfirmation, MB_YESNO) = IDYES then
+    begin
+      if not ShellExec('runas', ExpandConstant('{cmd}'), '/c rmdir /s /q "' + sDir + '"',
+                       '', SW_HIDE, ewWaitUntilTerminated, iResultCode) or DirExists(sDir) then
+        MsgBox('The older copy could not be removed. You can delete ' + sDir + ' yourself.',
+               mbInformation, MB_OK);
+    end;
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 var
   sUnInstallString: String;
   iResultCode: Integer;
 begin
   Result := True;
+  RemoveUnregisteredCopy();
   sUnInstallString := GetUninstallString();
   if sUnInstallString <> '' then
   begin

@@ -5088,3 +5088,577 @@ table {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
 }
+
+/* =============================================================================
+   My Games tabs, the Cores store, and the per-core settings window
+   =============================================================================
+   Desktop-only (`pages/rom_library`: `mod.rs`, `core_store.rs`,
+   `core_settings.rs`). Prefixed `games-` for the page's tab bar and `core-`
+   for the store and its settings window. Every colour, gap, radius and shadow
+   resolves through the section 1 tokens, so both themes come for free; the
+   console artwork is grey-on-transparent and sits on a tinted panel that
+   reads in either palette. Reuses `.browse-filters`, `.filter-search`,
+   `.filter-system`, `.modal-overlay`, `.modal`, `.loading`, `.empty` and
+   `.error` rather than restating them.
+   ========================================================================== */
+
+/* --- tab bar ------------------------------------------------------------- */
+
+.games-tabs {
+  display: flex;
+  gap: var(--space-1);
+  border-bottom: 1px solid var(--color-border);
+}
+.games-tab {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: var(--space-2) var(--space-4);
+  margin-bottom: -1px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+}
+.games-tab:hover {
+  color: var(--color-text);
+  border-bottom-color: var(--color-border-strong);
+}
+.games-tab.active {
+  color: var(--color-text);
+  border-bottom-color: var(--color-accent);
+}
+
+/* --- buttons shared by the store and the settings window ----------------- */
+
+.core-store-button {
+  white-space: nowrap;
+}
+.core-store-button.primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+.core-store-button.primary:hover:not(:disabled) {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+  color: var(--color-text-on-accent);
+}
+
+/* --- store header and toolbar -------------------------------------------- */
+
+.core-store {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.core-store-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.core-store-intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.core-store-title {
+  font-size: var(--text-xl);
+  line-height: var(--leading-tight);
+}
+.core-store-toolbar .filter-system { flex: 0 0 auto; }
+.core-store-toolbar .core-channel { font-size: var(--text-sm); }
+
+/* "Install from file" opens as a small panel under its button rather than
+   pushing the grid down. */
+.core-manual {
+  position: relative;
+  margin-left: auto;
+}
+.core-manual > summary {
+  list-style: none;
+  display: inline-block;
+  cursor: pointer;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-4);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.core-manual > summary::-webkit-details-marker { display: none; }
+.core-manual > summary:hover { border-color: var(--color-accent); color: var(--color-accent); }
+.core-manual[open] > summary { border-color: var(--color-accent); }
+.core-manual-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + var(--space-2));
+  z-index: 20;
+  width: min(34rem, 90vw);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.core-folder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.core-path-input,
+.core-folder-input {
+  flex: 1 1 16rem;
+}
+.core-folder-path {
+  flex: 1 1 16rem;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  background: var(--color-bg-subtle);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* The one-time notice before the first install. */
+.core-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-warning-bg);
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  max-width: 70ch;
+}
+.core-notice h3 { font-size: var(--text-md); }
+.core-notice p { color: var(--color-text-secondary); font-size: var(--text-sm); }
+
+/* --- the grid of cards --------------------------------------------------- */
+
+.core-store-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: var(--space-4);
+}
+.core-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition: box-shadow 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+.core-card:hover {
+  box-shadow: var(--shadow-md);
+  border-color: var(--color-border-strong);
+  transform: translateY(-1px);
+}
+.core-card.installed { border-color: var(--color-accent-soft); }
+
+.core-card-art {
+  position: relative;
+  height: 8.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    linear-gradient(135deg, var(--color-secondary-soft), var(--color-accent-soft)),
+    var(--color-bg-subtle);
+  border-bottom: 1px solid var(--color-border);
+}
+.core-card-art img {
+  height: 6.5rem;
+  width: auto;
+  max-width: 70%;
+  object-fit: contain;
+  filter: drop-shadow(0 3px 8px rgba(var(--shadow-color), 0.28));
+}
+.core-card-art-fallback {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  text-align: center;
+  padding: 0 var(--space-4);
+}
+
+/* Badges sit on the artwork: what Install fetches on the left, "Installed"
+   on the right. */
+.core-badge {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  padding: 0.2em 0.6em;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.core-badge.stable { color: var(--color-success); background: var(--color-surface-raised); border-color: var(--color-success-bg); }
+.core-badge.nightly { color: var(--color-secondary); border-color: var(--color-secondary-soft); }
+.core-badge.archived { color: var(--color-warning); border-color: var(--color-warning-bg); }
+.core-badge.manual { color: var(--color-text-muted); }
+.core-badge.installed {
+  left: auto;
+  right: var(--space-2);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-text-on-accent);
+}
+
+.core-card-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+}
+.core-card-title {
+  font-size: var(--text-lg);
+  line-height: var(--leading-tight);
+}
+.core-card-console {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-accent-strong);
+}
+/* Clamped so cards in a row stay the same height; the full text is the
+   element's tooltip. */
+.core-card-desc {
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--color-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.core-card-facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-xs);
+  margin: 0;
+}
+.core-card-facts > div {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr;
+  gap: var(--space-2);
+}
+.core-card-facts dt { color: var(--color-text-muted); font-weight: 600; }
+.core-card-facts dd { margin: 0; color: var(--color-text-secondary); }
+.core-card-bios {
+  margin-top: auto;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--color-success);
+}
+.core-card-bios.warn { color: var(--color-warning); }
+
+.core-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-4);
+}
+.core-card-foot .core-store-button { width: 100%; }
+
+/* Indeterminate: the buildbot download reports no length worth trusting
+   for a solid 7z, so the bar says "working", not a made-up percentage. */
+.core-progress {
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent-soft);
+  overflow: hidden;
+}
+.core-progress-bar {
+  width: 35%;
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  animation: core-progress-slide 1.2s ease-in-out infinite;
+}
+@keyframes core-progress-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .core-progress-bar { animation: none; width: 100%; opacity: 0.6; }
+  .core-card, .core-card:hover { transition: none; transform: none; }
+}
+
+/* --- below the grid ------------------------------------------------------ */
+
+.core-store-other-title {
+  font-size: var(--text-md);
+  margin-bottom: var(--space-2);
+}
+.core-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.core-list-item {
+  font-size: var(--text-sm);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+}
+/* The CC BY 4.0 attribution the console artwork requires, and the source of
+   the core descriptions. */
+.core-store-credits {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  max-width: 90ch;
+}
+
+/* --- the settings window ------------------------------------------------- */
+
+.modal.core-settings {
+  max-width: 58rem;
+  height: min(88vh, 52rem);
+  max-height: 88vh;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.modal.core-settings:focus { outline: none; }
+.core-settings-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-5) var(--space-3);
+}
+.core-settings-title { font-size: var(--text-xl); line-height: var(--leading-tight); }
+.core-settings-sub {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-accent-strong);
+  margin-top: var(--space-1);
+}
+.core-settings-close {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-md);
+}
+.core-settings-note {
+  margin: 0 var(--space-5) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  background: var(--color-bg-subtle);
+  border-radius: var(--radius-sm);
+}
+.core-settings-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: 0 var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+}
+.core-settings-tab {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-text-secondary);
+}
+.core-settings-tab:hover { color: var(--color-text); }
+.core-settings-tab.active {
+  color: var(--color-text);
+  border-bottom-color: var(--color-accent);
+}
+.core-settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5) var(--space-5);
+}
+
+.core-settings-group {
+  display: flex;
+  flex-direction: column;
+}
+.core-settings-group-title {
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.core-settings-group-blurb {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  padding-top: var(--space-2);
+}
+.core-settings-group > .core-option-info { padding-top: var(--space-2); }
+.core-settings-group > .core-folder-row { padding-top: var(--space-3); }
+.core-settings-empty {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+}
+.core-settings-meta { gap: var(--space-2); align-items: flex-start; }
+.core-settings-meta code { font-family: var(--font-mono); font-size: var(--text-xs); }
+.core-settings-saved {
+  font-size: var(--text-xs);
+  color: var(--color-success);
+}
+
+/* One option: description on the left, control on the right. */
+.core-option {
+  display: grid;
+  grid-template-columns: 1fr minmax(9rem, 16rem);
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.core-option-toggle {
+  grid-template-columns: 1fr auto;
+  cursor: pointer;
+}
+.core-option-stacked { grid-template-columns: 1fr; gap: var(--space-2); }
+/* A value changed from the core's default is marked at the edge, so a
+   long list shows at a glance what was tuned. */
+.core-option.changed { box-shadow: inset 3px 0 0 var(--color-accent); padding-left: var(--space-3); }
+.core-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.core-option-label { font-weight: 600; }
+.core-option-info {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  line-height: var(--leading-snug);
+}
+.core-option-default {
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+.core-option-select { width: 100%; }
+.core-option-range {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.core-option-range input[type="range"] {
+  flex: 1;
+  accent-color: var(--color-accent);
+}
+.core-option-range-value {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-sm);
+  min-width: 3ch;
+  text-align: right;
+}
+
+/* An on/off option as a switch rather than a bare checkbox. */
+input[type="checkbox"].core-switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  justify-self: end;
+  width: 2.4rem;
+  height: 1.35rem;
+  margin: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-border-strong);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+input[type="checkbox"].core-switch::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: calc(1.35rem - 6px);
+  height: calc(1.35rem - 6px);
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  transition: transform 120ms ease;
+}
+input[type="checkbox"].core-switch:checked { background: var(--color-accent); }
+input[type="checkbox"].core-switch:checked::before { transform: translateX(1.05rem); }
+
+.core-fixes-coverage {
+  list-style: none;
+  padding: var(--space-2) 0 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+/* BIOS table: the file names are what the user has to match exactly, so
+   they are monospaced. */
+.core-bios-scroll { overflow-x: auto; padding-top: var(--space-3); }
+.core-bios-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.core-bios-table th {
+  text-align: left;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+  font-weight: 700;
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+.core-bios-table td {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+.core-bios-table code { font-family: var(--font-mono); font-size: var(--text-xs); }
+.core-bios-state {
+  display: inline-block;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  padding: 0.15em 0.55em;
+  border-radius: var(--radius-full);
+}
+.core-bios-state.ok { color: var(--color-success); background: var(--color-success-bg); }
+.core-bios-state.missing { color: var(--color-text-muted); background: var(--color-bg-subtle); }
+.core-bios-state.wrong { color: var(--color-danger); background: var(--color-danger-bg); word-break: break-all; }
+
+@media (max-width: 640px) {
+  .core-option { grid-template-columns: 1fr; }
+  .core-manual { margin-left: 0; }
+  .core-manual-panel { left: 0; right: auto; }
+}
