@@ -33,17 +33,31 @@
 //!   and the binary control channel after it.
 //! - [`stream`]: ephemeral ECDH, the per-direction key schedule and the
 //!   per-packet encrypt-then-MAC of the Takion stream (spec §5).
+//! - [`proto`]: the Takion control-plane protobuf messages (spec §4).
+//! - [`takion`]: the Takion transport over UDP: framing, the INIT/COOKIE
+//!   handshake, reliable DATA with SACK and retransmission (spec §3, §8).
+//! - [`stream_session`]: the stream connect sequence on top of Takion:
+//!   protocol version, SESSION_REQUEST/REPLY key agreement, STREAM_INFO,
+//!   heartbeats and loss reports (spec §4.1, §8.2), and a blocking UDP driver.
+//! - [`av`]: the A/V packet header (spec §6.1) and per-frame reassembly of
+//!   video and audio, with FEC recovery.
+//! - [`fec`]: the Cauchy Reed-Solomon erasure code over GF(2⁸) (spec §6.2).
 
+pub mod av;
 pub mod constants;
 pub mod control;
 pub mod discovery;
+pub mod fec;
 pub mod pairing;
+pub mod proto;
 pub mod registration;
 pub mod session;
 pub mod primitives;
 pub mod ps3;
 pub mod psn;
 pub mod stream;
+pub mod stream_session;
+pub mod takion;
 
 /// Everything that can go wrong in this crate.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -68,4 +82,16 @@ pub enum Error {
     BadKey,
     #[error("network error: {0}")]
     Io(String),
+    #[error("not a valid control-plane message")]
+    BadMessage,
+    #[error("the Takion association is not established")]
+    NotEstablished,
+    #[error("message too large for the Takion transport")]
+    TooLarge,
+    #[error("FEC cannot recover this frame: {0}")]
+    Fec(&'static str),
+    #[error("the console refused the session: {0}")]
+    Refused(String),
+    #[error("timed out: {0}")]
+    Timeout(&'static str),
 }

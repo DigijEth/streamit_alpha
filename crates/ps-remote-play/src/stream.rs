@@ -209,7 +209,8 @@ impl PacketClass {
         }
     }
 
-    fn tag_at(self) -> usize {
+    /// Where this class keeps its 4-byte GMAC tag.
+    pub fn tag_at(self) -> usize {
         match self {
             PacketClass::Av => 10,
             PacketClass::Control => 5,
@@ -218,7 +219,8 @@ impl PacketClass {
         }
     }
 
-    fn offset_at(self) -> usize {
+    /// Where this class keeps its 4-byte big-endian keystream offset.
+    pub fn offset_at(self) -> usize {
         match self {
             PacketClass::Av => 14,
             PacketClass::Control => 9,
@@ -231,7 +233,8 @@ impl PacketClass {
         matches!(self, PacketClass::Control | PacketClass::LossReport)
     }
 
-    fn min_len(self) -> usize {
+    /// The shortest packet of this class that holds both fields.
+    pub fn min_len(self) -> usize {
         self.tag_at().max(self.offset_at()) + 4
     }
 }

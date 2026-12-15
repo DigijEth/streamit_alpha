@@ -55,6 +55,15 @@ This repository builds two apps, and each entry says which one it affects:
   fields, and the binary control channel after it (heartbeats answered,
   sign-in passcode, session ready, rest mode, resync on a garbled stream).
   Tested end to end against a simulated console on loopback.
+- **Client:** `ps-remote-play` step 5: the stream transport (Takion) for PS5
+  and PS4. The reliable layer over UDP (connection handshake, acknowledged and
+  retransmitted control messages with out-of-order handling), the stream
+  connect sequence (protocol version, encrypted launch spec, key agreement
+  with the console, per-packet sealing both ways, heartbeats, loss reports and
+  keyframe requests), and the video and audio packet reader that rebuilds
+  whole frames from fragments and repairs lost ones with the console's error
+  correction. Tested end to end against a simulated console over real UDP
+  sockets on this machine; it has not yet been run against a real console.
 - **Client:** `ps-remote-play` pairing (`/sess/rgst`): the PIN route (the
   8-digit code from Settings Ã¢ÂÂº System Ã¢ÂÂº Remote Play Ã¢ÂÂº Pair Device, plus
   the PSN account id) and the account route, and the pairing record it

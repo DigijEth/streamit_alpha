@@ -17,6 +17,7 @@ p256 = { version = "0.13", features = ["ecdh"] }
 p521 = { version = "0.13", features = ["ecdh"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.22"
+prost = "0.13"
 thiserror = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
