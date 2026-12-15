@@ -95,6 +95,8 @@ pub struct Nv2a {
     kicks: Vec<Kick>,
     /// How many times the game has moved a channel's PUT pointer.
     pub kick_count: u64,
+    /// Copies performed by the copy engine.
+    pub copies: u64,
     /// The last PUT value written to each channel (index = channel).
     pub last_put: [u32; 32],
     /// The first commands executed, as (channel, method, data), for the report.
@@ -108,6 +110,10 @@ pub struct Nv2a {
     /// never programmed the chip's GET pointer; set by the runner from its best guess.
     pub initial_get: u32,
     channel_started: [bool; 32],
+    /// State of the memory-to-memory copy engine (class 0x39, normally on subchannel 1).
+    m2mf: [u32; 8],
+    /// The class of the object bound to each subchannel of each channel is looked up when it is bound.
+    subchannel_class: [[u32; 8]; 32],
     /// The 3D engine.
     pub kelvin: crate::kelvin::Kelvin,
 }
@@ -123,7 +129,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, copies: 0, last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -282,6 +288,23 @@ impl Nv2a {
         }
     }
 
+    /// The class (kind of engine object) behind a handle, from the object table; 0 if unknown.
+    fn class_of(&self, handle: u32) -> u32 {
+        let pramin = |offset: u32| self.regs.get(&(PRAMIN_BASE + offset)).copied().unwrap_or(0);
+        let ramht = self.ramht_register();
+        let table = ((ramht >> 12) & 0x1F) << 12;
+        let size = 1u32 << (((ramht >> 16) & 3) + 12);
+        let mut at = 0;
+        while at < size {
+            let (h, ctx) = (pramin(table + at), pramin(table + at + 4));
+            if h == handle && ctx != 0 {
+                return pramin((ctx & 0xFFFF) << 4) & 0xFF;
+            }
+            at += 8;
+        }
+        0
+    }
+
     /// Finds where the memory window ("context DMA" object) named by `handle` starts.
     ///
     /// The game builds a table of its chip objects in instance memory: a hash table
@@ -322,6 +345,39 @@ impl Nv2a {
         0
     }
 
+    /// The memory-to-memory copy engine: games use it to move pictures (the back buffer to the front
+    /// buffer, textures into place). Registers: source offset 0x30C, destination offset 0x310, source
+    /// and destination pitch 0x314/0x318, bytes per line 0x31C, number of lines 0x320, format 0x324;
+    /// writing 0x328 starts the copy. Offsets are physical addresses.
+    fn copy_engine(&mut self, mem: &mut dyn crate::memory::GuestMemory, method: u32, data: u32) {
+        let slot = match method {
+            0x30C => 0,
+            0x310 => 1,
+            0x314 => 2,
+            0x318 => 3,
+            0x31C => 4,
+            0x320 => 5,
+            0x324 => 6,
+            _ => 7,
+        };
+        if method != 0x328 {
+            if slot < 7 {
+                self.m2mf[slot] = data;
+            }
+            return;
+        }
+        let [src, dst, pitch_in, pitch_out, length, lines, _, _] = self.m2mf;
+        let mut row = vec![0u8; length.min(1 << 16) as usize];
+        for y in 0..lines.min(4096) {
+            let from = 0x8000_0000u32.wrapping_add(src).wrapping_add(y.wrapping_mul(pitch_in));
+            let to = 0x8000_0000u32.wrapping_add(dst).wrapping_add(y.wrapping_mul(pitch_out));
+            if mem.read(from, &mut row) {
+                mem.write(to, &row);
+            }
+        }
+        self.copies += 1;
+    }
+
     fn method(&mut self, mem: &mut dyn crate::memory::GuestMemory, channel: u32, subchannel: u32, method: u32, data: u32) {
         *self.method_counts.entry(method).or_insert(0) += 1;
         if self.commands.len() < 300 {
@@ -335,22 +391,43 @@ impl Nv2a {
         // others get the memory-copy and 2D-blit classes).
         // The memory windows vertex data is read through are looked up once per primitive run (a
         // lookup scans the object table, too slow to repeat for every indexed vertex).
-        if subchannel == 0 && ((method == crate::kelvin::SET_BEGIN_END && data != 0) || method == crate::kelvin::DRAW_ARRAYS) {
+        let class = self.subchannel_class[(channel as usize) & 31][(subchannel as usize) & 7];
+        // A subchannel whose class could not be resolved is assumed to be the 3D engine if it is number 0.
+        let is_3d = class == 0x97 || (class == 0 && subchannel == 0);
+        if is_3d && ((method == crate::kelvin::SET_BEGIN_END && data != 0) || method == crate::kelvin::DRAW_ARRAYS) {
             self.kelvin.dma_a_base = self.dma_base(mem, self.kelvin.dma_a_handle());
             self.kelvin.dma_b_base = self.dma_base(mem, self.kelvin.dma_b_handle());
         }
-        if subchannel == 0 && method == crate::kelvin::BACK_END_WRITE_SEMAPHORE_RELEASE {
+        if is_3d && method == crate::kelvin::BACK_END_WRITE_SEMAPHORE_RELEASE {
             self.kelvin.semaphore_base = self.dma_base(mem, self.kelvin.semaphore_handle);
         }
-        if subchannel == 0 && method >= 0x100 {
-            self.kelvin.method(mem, method, data);
+        // Method 0 on any subchannel binds an object to it; remember what kind it is.
+        if method == 0 {
+            let class = self.class_of(data);
+            self.subchannel_class[(channel as usize) & 31][(subchannel as usize) & 7] = class;
+        }
+        match self.subchannel_class[(channel as usize) & 31][(subchannel as usize) & 7] {
+            0x39 => self.copy_engine(mem, method, data),
+            0x97 if method >= 0x100 => self.kelvin.method(mem, method, data),
+            0 if subchannel == 0 && method >= 0x100 => self.kelvin.method(mem, method, data),
+            _ => {}
         }
     }
 
     /// The picture the display is currently showing, read out of memory: the address
     /// the display scans out of (PCRTC start), or failing that the last render target.
-    pub fn frame(&self, mem: &dyn crate::memory::GuestMemory) -> Option<xbcl_common::Frame> {
+    pub fn frame(&self, mem: &dyn crate::memory::GuestMemory, display: Option<(u32, u32)>) -> Option<xbcl_common::Frame> {
         let shown = self.regs.get(&0x0060_0800).copied().unwrap_or(0);
+        // Prefer what the display hardware is told to scan out; the game also tells the kernel
+        // (AvSetDisplayMode) where its frame buffer is, which is the fallback. Only when neither is
+        // known is the last render target shown.
+        if shown == 0 {
+            if let Some((fb, pitch)) = display {
+                // The pixel size follows from the pitch for a 640-wide picture: 2 bytes means 16-bit colour.
+                let format = if pitch <= 640 * 2 { crate::kelvin::ColorFormat::R5G6B5 } else { crate::kelvin::ColorFormat::X8R8G8B8 };
+                return self.kelvin.read_frame_as(mem, format, fb & 0x03FF_FFFF, pitch, 640, 480);
+            }
+        }
         let offset = if shown != 0 { shown & 0x03FF_FFFF } else { self.kelvin.color_offset };
         let (w, h) = match self.kelvin.size() {
             (0, _) | (_, 0) => (640, 480),

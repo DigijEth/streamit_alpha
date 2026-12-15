@@ -439,7 +439,7 @@ fn call_isrs(vector: u32) {
 
 /// Locks a mutex, waiting up to a second; `None` if something still holds it.
 fn try_lock_for<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
-    for _ in 0..200 {
+    for _ in 0..3000 {
         match m.try_lock() {
             Ok(g) => return Some(g),
             Err(std::sync::TryLockError::Poisoned(p)) => return Some(p.into_inner()),
@@ -803,7 +803,8 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         }
     }
     if let Some(file) = dump_frame {
-        let frame = rt.gpu.lock().unwrap_or_else(|e| e.into_inner()).frame(&HostMemory);
+        let display = rt.shared.with(|k, _| k.display).map(|d| (d.frame_buffer, d.pitch));
+        let frame = rt.gpu.lock().unwrap_or_else(|e| e.into_inner()).frame(&HostMemory, display);
         match frame {
             Some(f) => match std::fs::write(file, crate::png::encode_rgba(f.width, f.height, &f.rgba)) {
                 Ok(()) => { let _ = writeln!(out, "Frame {}x{} written to {}", f.width, f.height, file.display()); }
@@ -842,6 +843,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let words = gpu.pramin_words(((ramht >> 12) & 0x1F) << 12, 24);
                 let _ = writeln!(out, "  instance memory {inst:#x}, RAMHT register {ramht:#x}, table words: {}", words.join(" "));
             }
+            let _ = writeln!(out, "  copy-engine copies: {}", gpu.copies);
             let _ = writeln!(out, "  triangles drawn {}, skipped {} (behind camera {}, degenerate {}, off-screen {})", gpu.kelvin.triangles_drawn, gpu.kelvin.triangles_skipped, gpu.kelvin.skipped_behind, gpu.kelvin.skipped_degenerate, gpu.kelvin.skipped_offscreen);
             if !gpu.kelvin.methods_before_first_draw.is_empty() {
                 let _ = writeln!(out, "  methods before the first draw: {}", gpu.kelvin.methods_before_first_draw.iter().map(|(m, d)| format!("{m:x}={d:x}")).collect::<Vec<_>>().join(" "));

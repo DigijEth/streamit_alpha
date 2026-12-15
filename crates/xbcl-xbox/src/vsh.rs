@@ -125,6 +125,9 @@ impl VertexProcessor {
         // The final instruction ends the program; a cap stops a missing final bit from looping.
         for _ in 0..PROGRAM_SLOTS {
             let Some(w) = self.program.get(pc) else { break };
+            // Register 12 is special: it is the output position. Reading it gives what has been
+            // written to oPos so far (programs finish the transform by reading it back).
+            temps[12] = out.o[0];
             let a = self.operand(w, 0, inputs, &temps, a0);
             let b = self.operand(w, 1, inputs, &temps, a0);
             let c = self.operand(w, 2, inputs, &temps, a0);
@@ -149,7 +152,11 @@ impl VertexProcessor {
             let ilu_mask = field(w[3], 16, 4);
             let out_r = field(w[3], 20, 4) as usize;
             if mac_op != 0 && mac_mask != 0 && out_r != 0xF {
-                write_mask(&mut temps[out_r], mac, mac_mask);
+                if out_r == 12 {
+                    write_mask(&mut out.o[0], mac, mac_mask);
+                } else {
+                    write_mask(&mut temps[out_r], mac, mac_mask);
+                }
             }
             if ilu_op != 0 && ilu_mask != 0 {
                 write_mask(&mut temps[1], ilu, ilu_mask);
@@ -307,4 +314,28 @@ mod tests {
         inputs[0] = [4.0, 0.0, 0.0, 0.0];
         assert_eq!(vp.run(&inputs).o[0], [0.25; 4]);
     }
+}
+
+/// A readable one-line form of an instruction, for reports.
+pub fn describe(w: &[u32; 4]) -> String {
+    const MAC: [&str; 14] = ["nop", "mov", "mul", "add", "mad", "dp3", "dph", "dp4", "dst", "min", "max", "slt", "sge", "arl"];
+    const ILU: [&str; 8] = ["nop", "mov", "rcp", "rcc", "rsq", "exp", "log", "lit"];
+    let operand = |mux: u32, reg: u32, neg: bool, swz: [u32; 4]| {
+        let src = match mux {
+            1 => format!("r{reg}"),
+            2 => format!("v{}", field(w[1], 9, 4)),
+            3 => format!("c{}{}", field(w[1], 13, 8), if field(w[3], 1, 1) != 0 { "[a0]" } else { "" }),
+            _ => "-".to_string(),
+        };
+        let s: String = swz.iter().map(|&i| ['x', 'y', 'z', 'w'][i as usize]).collect();
+        format!("{}{src}.{s}", if neg { "-" } else { "" })
+    };
+    let a = operand(field(w[2], 26, 2), field(w[2], 28, 4), field(w[1], 8, 1) != 0, [field(w[1], 6, 2), field(w[1], 4, 2), field(w[1], 2, 2), field(w[1], 0, 2)]);
+    let b = operand(field(w[2], 11, 2), field(w[2], 13, 4), field(w[2], 25, 1) != 0, [field(w[2], 23, 2), field(w[2], 21, 2), field(w[2], 19, 2), field(w[2], 17, 2)]);
+    let c = operand(field(w[3], 28, 2), (field(w[2], 0, 2) << 2) | field(w[3], 30, 2), field(w[2], 10, 1) != 0, [field(w[2], 8, 2), field(w[2], 6, 2), field(w[2], 4, 2), field(w[2], 2, 2)]);
+    let mask = |m: u32| -> String { ['x', 'y', 'z', 'w'].iter().enumerate().filter(|(i, _)| m & (8 >> i) != 0).map(|(_, c)| *c).collect() };
+    let mac = MAC.get(field(w[1], 21, 4) as usize).copied().unwrap_or("?");
+    let ilu = ILU[field(w[1], 25, 3) as usize];
+    let out = if field(w[3], 12, 4) != 0 { format!(" => {}{}.{} (from {})", if field(w[3], 11, 1) != 0 { "o" } else { "c" }, field(w[3], 3, 8), mask(field(w[3], 12, 4)), if field(w[3], 2, 1) == 0 { "mac" } else { "ilu" }) } else { String::new() };
+    format!("{mac} r{}.{} <- {a},{b},{c} ; {ilu} r1.{}{out}{}", field(w[3], 20, 4), mask(field(w[3], 24, 4)), mask(field(w[3], 16, 4)), if field(w[3], 0, 1) != 0 { " ; END" } else { "" })
 }

@@ -14,6 +14,16 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** graphics groundwork found by decoding the dashboard's own vertex
+  programs (a readable disassembly now shows in reports): register 12 of a
+  vertex program is the output position (read back to finish the viewport
+  maths), vertex-program output is already in window coordinates, the display
+  can be read from the address the game gave the kernel when the display hardware
+  was not told one, 16-bit displays are shown correctly, the engine bound to
+  each command-stream channel is identified from the chip's object table, and
+  a memory-to-memory copy engine exists. The dashboard's picture is still
+  black: it renders into a 2x anti-aliased buffer and moves the result to the
+  screen with an engine call that is not built yet.
 - **Server:** **the retail Xbox Dashboard now runs through XBCL** (all of its
   start-up and into its render loop, about 170,000 kernel calls in 12 seconds;
   no picture yet). It needed a long list of kernel functions, all new here:

@@ -355,7 +355,10 @@ impl Kelvin {
         let m = &self.composite;
         let row = |r: usize| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3] * p[3];
         let mut out = crate::vsh::Output::default();
-        out.o[0] = [row(0), row(1), row(2), row(3)];
+        // Window coordinates: divide by w here (a vertex program does its own viewport maths),
+        // keeping the sign of w so a vertex behind the camera is still recognisable.
+        let (x, y, z, w) = (row(0), row(1), row(2), row(3));
+        out.o[0] = if w > 0.0 { [x / w, y / w, z / w, w] } else { [x, y, z, w] };
         out.o[3] = if self.array_format[3] & 0xF0 != 0 { inputs[3] } else { [1.0, 1.0, 1.0, 1.0] };
         out.o[9] = inputs[9];
         out
@@ -443,8 +446,11 @@ impl Kelvin {
         }
         if self.first_draw.is_none() {
             let arrays: Vec<String> = (0..16).filter(|&a| self.array_format[a] & 0xF0 != 0).map(|a| format!("v{a}: offset {:#x} format {:#x}", self.array_offset[a], self.array_format[a])).collect();
-            let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| format!("{:08x} {:08x} {:08x} {:08x}", w[0], w[1], w[2], w[3])).collect();
-            self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])));
+            let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| crate::vsh::describe(w)).collect();
+            let v0 = self.fetch(mem, 0, start);
+            let extra0 = format!(" dma A handle {:#x} base {:#x}, B handle {:#x} base {:#x}, v0[0]={:?}", self.dma_a_handle, self.dma_a_base, self.dma_b_handle, self.dma_b_base, v0);
+            let extra = format!(" c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
+            self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])) + &extra + &extra0);
         }
         self.pending.extend(outputs);
     }
@@ -475,8 +481,8 @@ impl Kelvin {
             self.skipped_behind += 1;
             return;
         }
-        let zs: [f32; 3] = std::array::from_fn(|i| v[i].o[0][2] / v[i].o[0][3]);
-        let p: [(f32, f32); 3] = std::array::from_fn(|i| (v[i].o[0][0] / v[i].o[0][3], v[i].o[0][1] / v[i].o[0][3]));
+        let zs: [f32; 3] = std::array::from_fn(|i| v[i].o[0][2]);
+        let p: [(f32, f32); 3] = std::array::from_fn(|i| (v[i].o[0][0], v[i].o[0][1]));
         let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
         let (width, height) = self.size();
         if area == 0.0 || !area.is_finite() || width == 0 || height == 0 {
@@ -640,10 +646,15 @@ impl Kelvin {
     /// Reads the picture at physical address `offset` back out of memory as RGBA.
     /// `pitch` is the bytes between rows.
     pub fn read_frame(&self, mem: &dyn GuestMemory, offset: u32, pitch: u32, width: u32, height: u32) -> Option<Frame> {
+        self.read_frame_as(mem, self.color_format(), offset, pitch, width, height)
+    }
+
+    /// [`Kelvin::read_frame`] with an explicit pixel format.
+    pub fn read_frame_as(&self, mem: &dyn GuestMemory, format: ColorFormat, offset: u32, pitch: u32, width: u32, height: u32) -> Option<Frame> {
         if width == 0 || height == 0 || pitch == 0 || width > 4096 || height > 4096 {
             return None;
         }
-        let bpp = self.color_format().bytes_per_pixel();
+        let bpp = format.bytes_per_pixel();
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
         let mut row = vec![0u8; (width * bpp) as usize];
         for y in 0..height {
@@ -651,7 +662,7 @@ impl Kelvin {
                 return None;
             }
             for px in row.chunks_exact(bpp as usize) {
-                rgba.extend_from_slice(&decode_pixel(self.color_format(), px));
+                rgba.extend_from_slice(&decode_pixel(format, px));
             }
         }
         Some(Frame { width, height, rgba })
