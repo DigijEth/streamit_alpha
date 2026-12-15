@@ -119,13 +119,13 @@ extern "system" {
     fn MapViewOfFileEx(mapping: isize, access: u32, offset_high: u32, offset_low: u32, bytes: usize, base: *mut u8) -> *mut u8;
 }
 
-/// Makes `size` bytes of RAM and maps the *same* memory at each address in
-/// `bases`. The Xbox shows its RAM at 0x80000000 (ordinary) and again at
+/// Makes `size` bytes of RAM and maps the *same* memory at each `(address, offset into the RAM,
+/// length)` in `views`. The Xbox shows its RAM at 0x80000000 (ordinary) and again at
 /// 0xF0000000 (a write-combining alias that games use for textures and
 /// command buffers), and code freely mixes the two, so a write through one
 /// must show up through the other. A file mapping backed by the page file
 /// gives exactly that. Returns `false` if any address can't be had.
-pub fn map_ram(size: usize, bases: &[u32]) -> bool {
+pub fn map_ram(size: usize, views: &[(u32, u32, usize)]) -> bool {
     // SAFETY: a page-file-backed mapping (handle -1), then views of it at fixed
     // addresses; each result is checked.
     unsafe {
@@ -134,6 +134,6 @@ pub fn map_ram(size: usize, bases: &[u32]) -> bool {
             return false;
         }
         // FILE_MAP_ALL_ACCESS (0xF001F) plus FILE_MAP_EXECUTE (0x20).
-        bases.iter().all(|&b| !MapViewOfFileEx(mapping, 0xF003F, 0, 0, size, b as usize as *mut u8).is_null())
+        views.iter().all(|&(base, offset, len)| !MapViewOfFileEx(mapping, 0xF003F, 0, offset, len, base as usize as *mut u8).is_null())
     }
 }

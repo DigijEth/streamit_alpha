@@ -45,44 +45,47 @@ const HC_RH_PORT_STATUS: u32 = 0x54; // first of the per-port registers
 /// "Host controller reset" in HcCommandStatus: self-clearing.
 const HCR: u32 = 1;
 
-/// One OHCI controller.
-#[derive(Debug, Default)]
-struct Ohci {
-    regs: HashMap<u32, u32>,
-    interrupt_enable: u32,
-    interrupt_status: u32,
+/// The controller registers (OpenHCI specification), as a view onto [`crate::usb::Ohci`].
+fn ohci_read(o: &crate::usb::Ohci, offset: u32) -> u32 {
+    match offset {
+        HC_REVISION => 0x10, // OHCI 1.0
+        HC_CONTROL => o.control,
+        HC_COMMAND_STATUS => o.command_status,
+        HC_INTERRUPT_STATUS => o.interrupt_status,
+        HC_INTERRUPT_ENABLE | HC_INTERRUPT_DISABLE => o.interrupt_enable,
+        0x18 => o.hcca,
+        0x20 => o.control_head,
+        0x28 => o.bulk_head,
+        HC_FM_INTERVAL => o.fm_interval,
+        0x3C => u32::from(o.frame),
+        // Two downstream ports, power switched per port.
+        HC_RH_DESCRIPTOR_A => 0x0000_0202,
+        0x54 => o.port_status[0],
+        0x58 => o.port_status[1],
+        _ => 0,
+    }
 }
 
-impl Ohci {
-    fn read(&self, offset: u32) -> u32 {
-        match offset {
-            HC_REVISION => 0x10, // OHCI 1.0
-            HC_INTERRUPT_ENABLE | HC_INTERRUPT_DISABLE => self.interrupt_enable,
-            HC_INTERRUPT_STATUS => self.interrupt_status,
-            // The default frame interval from the specification.
-            HC_FM_INTERVAL => self.regs.get(&offset).copied().unwrap_or(0x2EDF),
-            // Two downstream ports, power switched per port.
-            HC_RH_DESCRIPTOR_A => 0x0000_0202,
-            // Port status: nothing connected, nothing changed.
-            o if (HC_RH_PORT_STATUS..HC_RH_PORT_STATUS + 8).contains(&o) => 0,
-            _ => self.regs.get(&offset).copied().unwrap_or(0),
-        }
-    }
-
-    fn write(&mut self, offset: u32, value: u32) {
-        match offset {
-            HC_COMMAND_STATUS => {
-                // A reset finishes at once, so the bit never reads back set.
-                self.regs.insert(offset, value & !HCR);
-            }
-            HC_INTERRUPT_ENABLE => self.interrupt_enable |= value,
-            HC_INTERRUPT_DISABLE => self.interrupt_enable &= !value,
-            HC_INTERRUPT_STATUS => self.interrupt_status &= !value, // write 1 to acknowledge
-            _ => {
-                self.regs.insert(offset, value);
+fn ohci_write(o: &mut crate::usb::Ohci, offset: u32, value: u32) {
+    match offset {
+        HC_CONTROL => o.control = value,
+        HC_COMMAND_STATUS => {
+            // A controller reset finishes at once; the list-filled bits are only hints to us.
+            o.command_status = value & !HCR;
+            if value & HCR != 0 {
+                o.control = 0;
             }
         }
-        let _ = HC_CONTROL;
+        HC_INTERRUPT_ENABLE => o.interrupt_enable |= value,
+        HC_INTERRUPT_DISABLE => o.interrupt_enable &= !value,
+        HC_INTERRUPT_STATUS => o.interrupt_status &= !value, // write 1 to acknowledge
+        0x18 => o.hcca = value,
+        0x20 => o.control_head = value,
+        0x28 => o.bulk_head = value,
+        HC_FM_INTERVAL => o.fm_interval = value,
+        0x54 => o.write_port(0, value),
+        0x58 => o.write_port(1, value),
+        _ => {}
     }
 }
 
@@ -95,9 +98,9 @@ pub struct Access {
     pub write: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Peripherals {
-    ohci: [Ohci; 2],
+    pub usb: [crate::usb::Ohci; 2],
     plain: HashMap<u32, u32>,
     pub trace: Vec<Access>,
     pub accesses: u64,
@@ -110,7 +113,15 @@ const TRACE_LIMIT: usize = 100;
 
 impl Peripherals {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            // An Xbox controller is plugged into the first port of the first controller.
+            usb: [crate::usb::Ohci::new(true), crate::usb::Ohci::new(false)],
+            plain: HashMap::new(),
+            trace: Vec::new(),
+            accesses: 0,
+            counts: HashMap::new(),
+            recent: std::collections::VecDeque::new(),
+        }
     }
 
     /// The registers touched most often, busiest first (a polling loop shows up here).
@@ -119,6 +130,30 @@ impl Peripherals {
         all.sort_by_key(|&(a, c)| (std::cmp::Reverse(c), a));
         all.truncate(n);
         all
+    }
+
+    /// Runs one millisecond of both USB controllers against the game's memory (walking
+    /// their transfer lists), and says which are now raising their interrupt line.
+    pub fn process_usb(&mut self, mem: &mut dyn crate::memory::GuestMemory) -> [bool; 2] {
+        let mut asserted = [false; 2];
+        for (i, hc) in self.usb.iter_mut().enumerate() {
+            hc.process(mem);
+            asserted[i] = hc.interrupt_asserted();
+        }
+        asserted
+    }
+
+    /// Address ranges where "physical" and game addresses are the same number (the image, the pool,
+    /// general virtual memory), for the USB controllers' memory access.
+    pub fn set_identity_ranges(&mut self, ranges: Vec<(u32, u32)>) {
+        for hc in &mut self.usb {
+            hc.identity = ranges.clone();
+        }
+    }
+
+    /// Sets what the plugged-in gamepad reports.
+    pub fn set_pad(&mut self, pad: crate::usb::Pad) {
+        self.usb[0].set_pad(pad);
     }
 
     /// Which USB controller and register offset this address is, if it is one.
@@ -136,7 +171,7 @@ impl Peripherals {
         let aligned = addr & !3;
         let shift = (addr & 3) * 8;
         let whole = match Self::usb(aligned) {
-            Some((n, off)) => self.ohci[n].read(off),
+            Some((n, off)) => ohci_read(&self.usb[n], off),
             // The audio chip's front-end processor: DirectSound's start-up spins on this
             // until it reads 0x20 or more (the front end has finished booting), and later
             // compares it (divided by 4) with three times a voice count, so it also stands
@@ -171,10 +206,8 @@ impl Peripherals {
         let merged = |old: u32| (old & !mask) | ((value << shift) & mask);
         match Self::usb(aligned) {
             Some((n, off)) => {
-                let old = self.ohci[n].regs.get(&off).copied().unwrap_or(0);
-                // Registers with side effects see only the bits actually written.
-                let v = if size == 4 { value } else { merged(old) };
-                self.ohci[n].write(off, v);
+                // OHCI registers are 32-bit; the library always writes whole words.
+                ohci_write(&mut self.usb[n], off, value);
             }
             None => {
                 let old = self.plain.get(&aligned).copied().unwrap_or(0);
@@ -219,12 +252,13 @@ mod tests {
     }
 
     #[test]
-    fn a_usb_controller_identifies_itself_and_has_nothing_plugged_in() {
+    fn a_usb_controller_identifies_itself_and_shows_the_plugged_in_controller() {
         let mut p = Peripherals::new();
         assert_eq!(p.read(OHCI0_BASE, 4), 0x10);
         assert_eq!(p.read(OHCI0_BASE + 0x48, 4) & 0xFF, 2, "two ports");
-        assert_eq!(p.read(OHCI0_BASE + 0x54, 4), 0, "port 1: no device");
-        assert_eq!(p.read(OHCI1_BASE + 0x58, 4), 0, "controller 1, port 2: no device");
+        assert_eq!(p.read(OHCI0_BASE + 0x54, 4) & 1, 1, "port 1 of controller 0: the pad is connected");
+        assert_eq!(p.read(OHCI0_BASE + 0x58, 4), 0, "port 2: nothing");
+        assert_eq!(p.read(OHCI1_BASE + 0x54, 4), 0, "controller 1: nothing");
     }
 
     #[test]

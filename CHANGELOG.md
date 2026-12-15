@@ -24,6 +24,19 @@
 
 All notable changes to StreamIt are recorded here. Every change gets an
 entry under **Unreleased** as it is made; when a release is cut, that section
+- **Server:** **USB gamepad.** The two USB host controllers now work (OpenHCI):
+  they walk the endpoint and transfer lists the game's input library builds,
+  perform control transfers (descriptors, set address, set configuration, the
+  Xbox controller's own requests), poll the interrupt endpoint for the input
+  report, handle short packets as the specification says, queue finished
+  transfers and raise the controller's interrupt (the interrupt thread now
+  calls only the handlers registered for the right vector). A controller is
+  plugged into the first port; the homebrew's library enumerates it fully.
+  `--press start@4,a@6` scripts button presses for testing. Devices address
+  memory physically, and the console's low virtual addresses are physical, so
+  the runner translates device addresses (ranges where the number means itself,
+  the rest an offset into the RAM window) and keeps contiguous memory out of
+  those ranges.
 is renamed to the release's version and date.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).

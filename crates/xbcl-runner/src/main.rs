@@ -19,6 +19,9 @@ fn main() {
         std::process::exit(2);
     };
     let seconds = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10);
+    if let Some(script) = args.iter().position(|a| a == "--press").and_then(|i| args.get(i + 1)) {
+        std::env::set_var("XBCL_PRESS", script);
+    }
     let dump = args.iter().position(|a| a == "--dump-frame").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     match xbcl_runner::run_xbe(std::path::Path::new(path), seconds, dump.as_deref()) {
         Ok(report) => print!("{report}"),

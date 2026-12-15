@@ -394,6 +394,28 @@ fn sample_regs(native_id: u32) -> Option<[u32; 179]> {
     }
 }
 
+/// The interrupt vectors the console wires its devices to: the kernel hands them out as 0x30 + the
+/// bus level the game asks about (the graphics chip is level 3, the first USB controller level 1).
+const GPU_VECTOR: u32 = 0x33;
+const USB0_VECTOR: u32 = 0x31;
+const USB1_VECTOR: u32 = 0x39;
+
+/// Calls every connected interrupt handler registered for `vector`, on the calling thread (which
+/// must be a guest thread with its thread block installed).
+fn call_isrs(vector: u32) {
+    let handlers: Vec<_> = rt().shared.with(|k, _| k.interrupts.iter().filter(|i| i.connected && i.vector == vector).copied().collect());
+    for isr in handlers {
+        // SAFETY: the game's own interrupt handler, a stdcall taking the interrupt object and its context.
+        unsafe {
+            let f: extern "stdcall" fn(u32, u32) -> u32 = std::mem::transmute(isr.routine as usize);
+            to_xbox();
+            f(isr.object, isr.context);
+            to_windows();
+        }
+        rt().pump_events();
+    }
+}
+
 /// Locks a mutex, waiting up to a second; `None` if something still holds it.
 fn try_lock_for<T>(m: &Mutex<T>) -> Option<std::sync::MutexGuard<'_, T>> {
     for _ in 0..200 {
@@ -436,25 +458,44 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     let mut mem = HostMemory;
     xbcl_xbox::GuestMemory::write(&mut mem, base, &image);
 
-    // 2. Memory the kernel hands out: a pool, contiguous memory (frame
-    //    buffers and the like) and general virtual memory.
+    // 2. Memory the kernel hands out. Ordinary memory (the pool, general virtual memory) is plain
+    //    process memory. Contiguous memory is the console's physical RAM as devices see it: 64 MB
+    //    mapped at 0x80000000 (physical address = address - 0x80000000), and again at 0xF0000000,
+    //    a write-combined alias games use for textures and command buffers; code mixes the two,
+    //    so they are two views of the same memory (a file mapping). The first 64 KB is left alone
+    //    (the real kernel keeps its own tables there).
     let region = |size: usize, what: &str| -> Result<(u32, u32), String> {
         let at = host::alloc(0, size).ok_or_else(|| format!("couldn't allocate memory for {what}"))?;
         Ok((at, at + size as u32))
     };
     let pool = region(8 * MB, "the kernel pool")?;
-    // Contiguous memory is the console's physical RAM as the game sees it: 64 MB
-    // mapped at 0x80000000 (physical address = virtual address - 0x80000000).
-    // Games hand these addresses to the GPU, so they have to be real. The first
-    // 64 KB is left alone (the real kernel keeps its own tables there).
     const RAM_BASE: u32 = 0x8000_0000;
-    /// The same RAM again, write-combined: where games put textures and command buffers.
     const RAM_ALIAS: u32 = 0xF000_0000;
-    if !host::map_ram(64 * MB, &[RAM_BASE, RAM_ALIAS]) {
+    if !host::map_ram(64 * MB, &[(RAM_BASE, 0, 64 * MB), (RAM_ALIAS, 0, 64 * MB)]) {
         return Err("couldn't map the console's 64 MB of RAM at 0x80000000 and 0xF0000000 (is this build large-address-aware?)".into());
     }
-    let contiguous = (RAM_BASE + 0x1_0000, RAM_BASE + 64 * MB as u32);
     let virtual_range = region(64 * MB, "virtual memory")?;
+    // Devices address memory physically, and on the console the low virtual addresses *are* the
+    // physical ones. Here the image, the pool and virtual memory sit at their own numbers in the
+    // process, so a device handed one of those addresses reads it as it is; anything else is RAM.
+    let identity = vec![(xbe.base_addr, xbe.base_addr + image.len() as u32), pool, virtual_range];
+    // So the same number must never mean two things: contiguous memory takes the largest stretch of
+    // the 64 MB that no identity range covers.
+    let contiguous = {
+        let mut taken: Vec<(u32, u32)> = identity.iter().copied().filter(|&(s, _)| s < 64 * MB as u32).collect();
+        taken.sort();
+        let (mut best, mut cursor) = ((0u32, 0u32), 0x1_0000u32);
+        for (s, e) in taken.iter().copied().chain(std::iter::once((64 * MB as u32, 64 * MB as u32))) {
+            if s > cursor && s - cursor > best.1 - best.0 {
+                best = (cursor, s);
+            }
+            cursor = cursor.max(e);
+        }
+        if best.1 - best.0 < 8 * MB as u32 {
+            return Err(format!("{} (no 8 MB stretch of physical memory is free of the game's own memory)", crate::ADDRESS_CLASH));
+        }
+        (RAM_BASE + best.0, RAM_BASE + best.1)
+    };
 
     // 3. The game's files: D: is its folder (read-only), E: a scratch drive.
     let mut kernel = Kernel::new(pool, contiguous);
@@ -536,7 +577,38 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     // Timers and DPCs are only checked when the kernel is called, and a game spinning in
     // its own code (waiting for a timer's DPC to set a flag, say) never calls it. So a
     // background beat does the checking every millisecond.
-        // 5. Go.
+        // Scripted button presses for testing without a controller: `--press start@3,a@6` presses
+    // Start at 3 s and A at 6 s, each held for a third of a second.
+    if let Some(script) = std::env::var_os("XBCL_PRESS") {
+        let script = script.to_string_lossy().into_owned();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let mut presses: Vec<(f32, String)> = script.split(',').filter_map(|p| p.split_once('@')).filter_map(|(b, t)| Some((t.parse().ok()?, b.to_string()))).collect();
+            presses.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (at, button) in presses {
+                let wait = Duration::from_secs_f32(at).saturating_sub(started.elapsed());
+                std::thread::sleep(wait);
+                let mut pad = xbcl_xbox::usb::Pad::default();
+                match button.as_str() {
+                    "up" => pad.buttons |= 0x01,
+                    "down" => pad.buttons |= 0x02,
+                    "left" => pad.buttons |= 0x04,
+                    "right" => pad.buttons |= 0x08,
+                    "start" => pad.buttons |= 0x10,
+                    "back" => pad.buttons |= 0x20,
+                    "a" => pad.analog[0] = 255,
+                    "b" => pad.analog[1] = 255,
+                    "x" => pad.analog[2] = 255,
+                    "y" => pad.analog[3] = 255,
+                    _ => {}
+                }
+                rt().peripherals.lock().unwrap_or_else(|e| e.into_inner()).set_pad(pad);
+                std::thread::sleep(Duration::from_millis(350));
+                rt().peripherals.lock().unwrap_or_else(|e| e.into_inner()).set_pad(xbcl_xbox::usb::Pad::default());
+            }
+        });
+    }
+    // 5. Go.
     install_crash_handler();
     let runtime = Runtime {
         shared: SharedKernel::new(kernel, HostMemory),
@@ -552,7 +624,11 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         tls_template,
         gpu: Mutex::new(xbcl_xbox::nv2a::Nv2a::new()),
         ports: Mutex::new(xbcl_xbox::ports::Ports::new()),
-        peripherals: Mutex::new(xbcl_xbox::peripherals::Peripherals::new()),
+        peripherals: Mutex::new({
+            let mut hw = xbcl_xbox::peripherals::Peripherals::new();
+            hw.set_identity_ranges(identity.clone());
+            hw
+        }),
         last_gpu_eip: AtomicU32::new(0),
         last_periph_eip: AtomicU32::new(0),
         gpu_sample: Mutex::new(Vec::new()),
@@ -591,27 +667,37 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 if !asserted {
                     continue;
                 }
-                let handlers: Vec<_> = rt().shared.with(|k, _| k.interrupts.iter().filter(|i| i.connected).copied().collect());
-                for isr in handlers {
-                    // SAFETY: the game's own interrupt handler, a stdcall taking the interrupt
-                    // object and its context.
-                    if std::env::var_os("XBCL_DEBUG").is_some() {
-                        eprintln!("interrupt: calling {:#x}({:#x}, {:#x})", isr.routine, isr.object, isr.context);
-                    }
-                    unsafe {
-                        let f: extern "stdcall" fn(u32, u32) -> u32 = std::mem::transmute(isr.routine as usize);
-                        to_xbox();
-                        f(isr.object, isr.context);
-                        to_windows();
-                    }
-                    if std::env::var_os("XBCL_DEBUG").is_some() {
-                        eprintln!("interrupt: returned");
-                    }
-                    rt().pump_events();
-                }
+                call_isrs(GPU_VECTOR);
             }
         })
         .map_err(|e| format!("couldn't start the interrupt thread: {e}"))?;
+    // The USB controllers: every millisecond they walk the transfer lists the game built and raise
+    // their interrupt when something finished.
+    std::thread::Builder::new()
+        .stack_size(GUEST_STACK)
+        .spawn(|| {
+            CURRENT.with(|c| c.set(0x3001));
+            precommit_stack();
+            let Ok(view) = create_thread_block(0) else { return };
+            install_view(view);
+            loop {
+                std::thread::sleep(Duration::from_millis(1));
+                if REPORTING.load(Ordering::Relaxed) {
+                    return;
+                }
+                let asserted = {
+                    let mut hw = rt().peripherals.lock().unwrap_or_else(|e| e.into_inner());
+                    hw.process_usb(&mut HostMemory)
+                };
+                if asserted[0] {
+                    call_isrs(USB0_VECTOR);
+                }
+                if asserted[1] {
+                    call_isrs(USB1_VECTOR);
+                }
+            }
+        })
+        .map_err(|e| format!("couldn't start the USB thread: {e}"))?;
     spawn_guest_thread(ThreadSpec { id: 1, start_routine: xbe.entry_point, context: 0, system_routine: 0, tls_size: 0, suspended: false }, true);
 
     // 6. Wait for it to end, or for the time to run out.
@@ -721,7 +807,15 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     {
         if let Some(hw) = try_lock_for(&rt.peripherals) {
             if hw.accesses > 0 {
-                let _ = writeln!(out, "Other hardware register accesses: {}", hw.accesses);
+                for (i, hc) in hw.usb.iter().enumerate() {
+                if !hc.requests.is_empty() {
+                    let _ = writeln!(out, "USB controller {i}: {} transfers, {} done batches, interrupt status {:#x} enable {:#x} control {:#x}, control requests:", hc.transfers, hc.done_batches, hc.interrupt_status, hc.interrupt_enable, hc.control);
+                    for r in hc.requests.iter().take(40) {
+                        let _ = writeln!(out, "    {r}");
+                    }
+                }
+            }
+            let _ = writeln!(out, "Other hardware register accesses: {}", hw.accesses);
                 let _ = writeln!(out, "  last access came from eip={:#x}", rt.last_periph_eip.load(Ordering::Relaxed));
                 let _ = writeln!(out, "  most recent: {}", hw.recent.iter().map(|a| format!("{}{:#x}={:#x}", if a.write { "w" } else { "r" }, a.addr, a.value)).collect::<Vec<_>>().join(" "));
                 let _ = writeln!(out, "  busiest: {}", hw.busiest(5).iter().map(|(a, c)| format!("{a:#x} x{c}")).collect::<Vec<_>>().join(", "));
