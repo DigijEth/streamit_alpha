@@ -226,6 +226,18 @@ impl Kernel {
             return Err(STATUS_NOT_A_DIRECTORY);
         }
 
+        // Asked for a directory that isn't there: that is how a game makes a
+        // folder (its save area, for one). Create it in the overlay.
+        if options & FILE_DIRECTORY_FILE != 0 && !exists {
+            if !matches!(disposition, FILE_CREATE | FILE_OPEN_IF) {
+                return Err(STATUS_OBJECT_NAME_NOT_FOUND);
+            }
+            self.require_parent(&vpath)?;
+            let overlay = self.vfs.resolve_write(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
+            fs::create_dir_all(&overlay).map_err(|_| STATUS_ACCESS_DENIED)?;
+            return Ok((OpenFile { path: vpath, host: overlay, pos: 0, writable: false, directory: true }, FILE_CREATED));
+        }
+
         // What does the disposition say to do, given whether it's there?
         let (create, truncate, information) = match (disposition, exists) {
             (FILE_OPEN, true) => (false, false, FILE_OPENED),
@@ -360,6 +372,43 @@ impl Kernel {
     // -----------------------------------------------------------------------
     // Asking about files
     // -----------------------------------------------------------------------
+
+    /// `NtQueryVolumeInformationFile(handle, iosb, info, length, class)`.
+    /// Games ask how big and how full the drive is before saving. We report
+    /// a roomy, mostly empty disk (assumed figures: 8 GB in 16 KB clusters)
+    /// rather than measuring the PC's drive, since a PC drive would just
+    /// look "full" to a game that expects 8 GB.
+    pub(crate) fn nt_query_volume_information_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, info: u32, length: u32, class: u32) -> u32 {
+        let drive = match self.handles.get(handle) {
+            Ok(Object::File(f)) => f.path.chars().next().unwrap_or('D').to_ascii_uppercase(),
+            _ => return STATUS_INVALID_HANDLE,
+        };
+        let mut b = Vec::new();
+        match class {
+            // FileFsSizeInformation: total units, free units, sectors per unit, bytes per sector.
+            3 => {
+                let (total, free): (u64, u64) = if drive == 'D' { (0x0004_0000, 0) } else { (524_288, 480_000) };
+                b.extend_from_slice(&total.to_le_bytes());
+                b.extend_from_slice(&free.to_le_bytes());
+                b.extend_from_slice(&32u32.to_le_bytes());
+                b.extend_from_slice(&512u32.to_le_bytes());
+            }
+            // FileFsDeviceInformation: device type (2 = CD-ROM, 7 = disk) and characteristics.
+            4 => {
+                b.extend_from_slice(&(if drive == 'D' { 2u32 } else { 7 }).to_le_bytes());
+                b.extend_from_slice(&(if drive == 'D' { 1u32 } else { 0 }).to_le_bytes()); // 1 = removable media
+            }
+            _ => return STATUS_INVALID_INFO_CLASS,
+        }
+        if (length as usize) < b.len() {
+            return STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if !mem.write(info, &b) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        write_iosb(mem, iosb, STATUS_SUCCESS, b.len() as u32);
+        STATUS_SUCCESS
+    }
 
     pub(crate) fn nt_query_information_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, info: u32, length: u32, class: u32) -> u32 {
         let (host, pos, directory) = match self.handles.get(handle) {

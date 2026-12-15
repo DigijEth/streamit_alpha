@@ -71,6 +71,9 @@ pub struct Xbe {
     pub title_name: String,
     pub sections: Vec<XbeSection>,
     kernel_thunk_addr: u32,
+    /// Xbox address of the TLS directory (0 if none): the template for each
+    /// thread's `__declspec(thread)` data.
+    pub tls_addr: u32,
 }
 
 fn u32_at(data: &[u8], at: usize) -> Result<u32, XbeError> {
@@ -113,6 +116,7 @@ impl Xbe {
                 return Err(XbeError::Invalid("entry point is outside the image"));
             }
         };
+        let tls_addr = u32_at(data, 0x12C)?;
         let thunk_raw = u32_at(data, 0x158)?;
         let kernel_thunk_addr = thunk_raw ^ if build == Build::Retail { THUNK_KEY_RETAIL } else { THUNK_KEY_DEBUG };
 
@@ -152,7 +156,7 @@ impl Xbe {
                 raw_size: u32_at(data, at + 16)?,
             });
         }
-        Ok(Xbe { base_addr, size_of_headers, size_of_image, build, entry_point, title_id, title_name, sections, kernel_thunk_addr })
+        Ok(Xbe { base_addr, size_of_headers, size_of_image, build, entry_point, title_id, title_name, sections, kernel_thunk_addr, tls_addr })
     }
 
     /// The file offset of the byte at Xbox address `va`, if it has file
@@ -165,6 +169,13 @@ impl Xbe {
             let into = va.checked_sub(s.virtual_addr)?;
             (into < s.raw_size && into < s.virtual_size).then(|| s.raw_addr as usize + into as usize)
         })
+    }
+
+    /// Where the kernel thunk table sits in Xbox memory: the game's imports
+    /// are read from here, and a loader overwrites each entry with the
+    /// address of the function.
+    pub fn kernel_thunk_va(&self) -> u32 {
+        self.kernel_thunk_addr
     }
 
     /// The Xbox kernel functions the game imports, by ordinal.

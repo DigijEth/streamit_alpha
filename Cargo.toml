@@ -26,6 +26,7 @@ members = [
     "crates/xbcl-common",
     "crates/xbcl-cli",
     "crates/xbcl-xbox",
+    "crates/xbcl-runner",
     "apps/frontend",
     "apps/tray",
 ]

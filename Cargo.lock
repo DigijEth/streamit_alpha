@@ -10385,6 +10385,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "xbcl-runner"
+version = "0.6.0"
+dependencies = [
+ "xbcl-common",
+ "xbcl-xbox",
+]
+
+[[package]]
 name = "xbcl-xbox"
 version = "0.6.0"
 dependencies = [

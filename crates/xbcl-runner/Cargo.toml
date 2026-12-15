@@ -1,0 +1,13 @@
+[package]
+name = "xbcl-runner"
+version.workspace = true
+edition.workspace = true
+description = "XBCL runner: loads an original-Xbox game into a 32-bit process and runs it against the kernel layer"
+
+[[bin]]
+name = "xbcl-run32"
+path = "src/main.rs"
+
+[dependencies]
+xbcl-common = { path = "../xbcl-common" }
+xbcl-xbox = { path = "../xbcl-xbox" }

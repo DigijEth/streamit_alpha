@@ -31,6 +31,8 @@ pub struct ThreadSpec {
     /// `(start_routine, context)` instead (the XAPI does this to wrap the
     /// game's function with its own setup and cleanup).
     pub system_routine: u32,
+    /// Bytes of thread-local storage the game asked for.
+    pub tls_size: u32,
     /// Created suspended: don't run it until a `Resume`.
     pub suspended: bool,
 }
@@ -79,6 +81,7 @@ impl Kernel {
         id_out: u32,
         start_routine: u32,
         context: u32,
+        tls_size: u32,
         suspended: u32,
         system_routine: u32,
     ) -> u32 {
@@ -94,7 +97,7 @@ impl Kernel {
         self.next_thread_id += 1;
         let suspended = suspended & 0xFF != 0;
         self.threads.insert(id, ThreadState { suspend_count: u32::from(suspended), ..ThreadState::default() });
-        self.thread_events.push(ThreadEvent::Start(ThreadSpec { id, start_routine, context, system_routine, suspended }));
+        self.thread_events.push(ThreadEvent::Start(ThreadSpec { id, start_routine, context, system_routine, tls_size, suspended }));
         STATUS_SUCCESS
     }
 

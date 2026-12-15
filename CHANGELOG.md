@@ -110,6 +110,20 @@ This repository builds two apps, and each entry says which one it affects:
   80 of the homebrew program's 95 kernel imports; what's left is mostly data
   exports (`KeTickCount` and friends, which the loader will provide), file
   control calls, `XeLoadSection` and exception unwinding.
+- **Server:** new `xbcl-runner` crate and `xbcl-run32` program: the first
+  runner for original-Xbox games. It lays an XBE out at its own base address in
+  a 32-bit process, points every kernel import at a generated machine-code stub
+  (stdcall, cdecl and fastcall, tested by really executing them) that calls the
+  kernel layer, mounts the game folder as D:, starts the entry point on a real
+  thread and reports how the run ended: the kernel function that isn't written
+  yet, a crash with registers and stack, or a halt. Run against a real homebrew
+  program it gets through the Xbox startup code (threads, timers, the E: drive
+  and its TDATA/UDATA folders, the T: and U: links) before stopping. Still
+  open: the game's per-thread FS segment. Windows refuses to create the
+  descriptor (LDT) it needs on this machine, so the next step is another way
+  to give game code its thread block. Also new: `NtQueryVolumeInformationFile`
+  (a roomy fake 8 GB drive) and directory creation through `NtCreateFile`.
+  82 kernel functions, 59 + 7 tests.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS
