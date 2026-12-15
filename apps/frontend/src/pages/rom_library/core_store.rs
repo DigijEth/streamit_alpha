@@ -680,6 +680,81 @@ mod tests {
         assert_eq!(duck.label, "Archived · RetroArch 1.10.1");
     }
 
+    /// Renders one card, as the store would, to HTML.
+    fn render_card(installed: bool, acknowledged: bool, downloadable: bool, working: bool) -> String {
+        #[derive(Props, Clone, PartialEq)]
+        struct CardCase {
+            installed: bool,
+            acknowledged: bool,
+            downloadable: bool,
+            working: bool,
+        }
+        fn app(case: CardCase) -> Element {
+            let core = offered_cores().into_iter().find(|c| c.short_name == "snes9x").unwrap();
+            rsx! {
+                StoreCard {
+                    core,
+                    installed: case.installed,
+                    working: case.working,
+                    other_busy: false,
+                    acknowledged: case.acknowledged,
+                    downloadable: case.downloadable,
+                    big_download: false,
+                    badge: ChannelBadge { label: "Stable".into(), kind: "stable", title: String::new() },
+                    bios: Some(BiosSummary::default()),
+                    on_install: |_| {},
+                    on_settings: |_| {},
+                }
+            }
+        }
+        let mut dom = VirtualDom::new_with_props(
+            app,
+            CardCase { installed, acknowledged, downloadable, working },
+        );
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn a_card_shows_the_core_from_its_info_file() {
+        let html = render_card(false, true, true, false);
+        assert!(html.contains("Snes9x"), "{html}");
+        assert!(html.contains("core-card-console\">SNES<"), "console label missing: {html}");
+        assert!(html.contains("Licence"), "{html}");
+        assert!(html.contains("No BIOS needed"), "{html}");
+        assert!(html.contains("core-badge stable"), "{html}");
+        assert!(html.contains("<img"), "console art missing: {html}");
+    }
+
+    #[test]
+    fn install_becomes_settings_once_installed() {
+        let not_installed = render_card(false, true, true, false);
+        assert!(not_installed.contains(">Install<"), "{not_installed}");
+        assert!(!not_installed.contains(">Settings<"));
+
+        let installed = render_card(true, true, true, false);
+        assert!(installed.contains(">Settings<"), "{installed}");
+        assert!(!installed.contains(">Install<"));
+        assert!(installed.contains("core-card installed"));
+    }
+
+    #[test]
+    fn install_is_disabled_until_the_notice_is_accepted() {
+        let html = render_card(false, false, true, false);
+        assert!(html.contains("disabled"), "{html}");
+        assert!(html.contains("Read the notice above first."), "{html}");
+    }
+
+    #[test]
+    fn a_card_shows_download_progress_and_unavailable_cores() {
+        let working = render_card(false, true, true, true);
+        assert!(working.contains("Downloading…"), "{working}");
+        assert!(working.contains("progressbar"), "{working}");
+
+        let unavailable = render_card(false, true, false, false);
+        assert!(unavailable.contains("Not available"), "{unavailable}");
+    }
+
     #[test]
     fn installed_names_come_from_core_file_names_only() {
         let files = vec![

@@ -59,6 +59,14 @@ use super::systems;
 /// The client's own per-core settings file, inside the core's config folder.
 pub(super) const APP_SETTINGS_FILE: &str = "streamit-core.json";
 
+/// Shown when a core declared no options at all while being set up. Some
+/// builds only declare them once a game is loaded (the RetroArch 1.22.2
+/// stable FCEUmm does; its nightly declares them up front), so "this core
+/// has no options" would be wrong.
+pub(super) const NO_OPTIONS_BEFORE_GAME: &str =
+    "This build of the core doesn't list its options until a game is running, so they can't \
+     be shown here yet. The nightly build of some cores lists them without a game.";
+
 /// The tabs of the settings window, in the order they are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum SettingsTab {
@@ -463,30 +471,16 @@ fn SettingsPanels(
     let opt_path = core_options_path(&config_root, &library_name);
     let app_path = core_config_dir(&config_root, &library_name).join(APP_SETTINGS_FILE);
 
-    let mut load_problems = use_signal(Vec::<String>::new);
-    let mut opt = use_signal({
+    // Both files are read once, together, and any problem reading them is
+    // collected here rather than written into a signal while rendering.
+    let (initial_opt, initial_app, initial_problems) = use_hook({
         let opt_path = opt_path.clone();
-        move || match OptFile::load(&opt_path) {
-            Ok(file) => file,
-            Err(err) => {
-                load_problems.write().push(format!(
-                    "{} could not be read ({err}); the core's defaults are shown.",
-                    opt_path.display()
-                ));
-                OptFile::new()
-            }
-        }
-    });
-    let mut app = use_signal({
         let app_path = app_path.clone();
-        move || {
-            let (settings, problem) = CoreAppSettings::load(&app_path);
-            if let Some(problem) = problem {
-                load_problems.write().push(problem);
-            }
-            settings
-        }
+        move || load_settings_files(&opt_path, &app_path)
     });
+    let load_problems = use_signal(move || initial_problems);
+    let mut opt = use_signal(move || initial_opt);
+    let mut app = use_signal(move || initial_app);
     let mut save_status = use_signal(|| None::<Result<String, String>>);
     // Declared here, not in the Cheats arm below: hooks must run on every
     // render in the same order, whichever tab is showing.
@@ -517,6 +511,9 @@ fn SettingsPanels(
 
     let core_section = |tab: SettingsTab, empty: &'static str| -> Element {
         match (&options, &probe_error) {
+            (Some(options), _) if options.api == OptionsApi::None => rsx! {
+                p { class: "core-settings-empty", "{NO_OPTIONS_BEFORE_GAME}" }
+            },
             (Some(options), _) => {
                 let groups = groups_for_tab(options, tab);
                 if groups.is_empty() {
@@ -798,6 +795,29 @@ fn SettingsPanels(
             }
         }
     }
+}
+
+/// Reads a core's `.opt` file and StreamIt's settings file. A file that
+/// can't be read falls back to defaults, and the reason is returned so the
+/// window can say why the values shown are not the saved ones.
+pub(super) fn load_settings_files(
+    opt_path: &Path,
+    app_path: &Path,
+) -> (OptFile, CoreAppSettings, Vec<String>) {
+    let mut problems = Vec::new();
+    let opt = match OptFile::load(opt_path) {
+        Ok(file) => file,
+        Err(err) => {
+            problems.push(format!(
+                "{} could not be read ({err}); the core's defaults are shown.",
+                opt_path.display()
+            ));
+            OptFile::new()
+        }
+    };
+    let (app, problem) = CoreAppSettings::load(app_path);
+    problems.extend(problem);
+    (opt, app, problems)
 }
 
 fn api_label(api: OptionsApi) -> &'static str {
@@ -1187,6 +1207,135 @@ mod tests {
         let coverage = fixes_coverage(&[RomSystem::Ps2, RomSystem::Snes]);
         assert!(coverage[0].1 > 1000, "{coverage:?}");
         assert_eq!(coverage[1].1, 0);
+    }
+
+    /// Renders every tab's option groups for `options` to HTML.
+    fn render_groups(options: &CoreOptions) -> String {
+        #[derive(Props, Clone, PartialEq)]
+        struct Case {
+            groups: Vec<OptionGroup>,
+        }
+        fn app(case: Case) -> Element {
+            rsx! {
+                OptionGroups { groups: case.groups, values: OptFile::new(), on_change: |_| {} }
+            }
+        }
+        let groups: Vec<OptionGroup> =
+            SettingsTab::ALL.into_iter().flat_map(|tab| groups_for_tab(options, tab)).collect();
+        let mut dom = VirtualDom::new_with_props(app, Case { groups });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn options_render_as_switches_and_dropdowns_with_their_defaults() {
+        let mut scale = option("c_scale", Some("video"), true);
+        scale.desc = "Internal Resolution".into();
+        scale.values = vec![
+            OptionValue { value: "1x".into(), label: "Native".into() },
+            OptionValue { value: "2x".into(), label: "2× native".into() },
+        ];
+        scale.default = "1x".into();
+        let mut flag = option("c_flag", None, true);
+        flag.desc = "Fast boot".into();
+        let options = CoreOptions {
+            api: OptionsApi::V2,
+            categories: vec![cat("video", "Video")],
+            options: vec![scale, flag],
+        };
+        let html = render_groups(&options);
+        assert!(html.contains("Internal Resolution"), "{html}");
+        assert!(html.contains("<select"), "a multi-value option is a dropdown: {html}");
+        assert!(html.contains("2× native"), "{html}");
+        assert!(html.contains("Default: Native"), "{html}");
+        assert!(html.contains("Fast boot"), "{html}");
+        assert!(html.contains("role=\"switch\""), "an on/off option is a switch: {html}");
+    }
+
+    /// Undoes the renderer's escaping: named entities and numeric ones like
+    /// `&#62;`.
+    fn decode_html(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find('&') {
+            out.push_str(&rest[..start]);
+            let after = &rest[start..];
+            let Some(end) = after.find(';') else {
+                out.push_str(after);
+                return out;
+            };
+            let entity = &after[1..end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity
+                    .strip_prefix('#')
+                    .and_then(|n| match n.strip_prefix('x') {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                        None => n.parse().ok(),
+                    })
+                    .and_then(char::from_u32),
+            };
+            match decoded {
+                Some(c) => out.push(c),
+                None => out.push_str(&after[..=end]),
+            }
+            rest = &after[end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn html_decoding_handles_named_and_numeric_entities() {
+        assert_eq!(decode_html("HD-&#62;SD &amp; &lt;x&gt; &#x27;q&#39;"), "HD->SD & <x> 'q'");
+        assert_eq!(decode_html("plain"), "plain");
+    }
+
+    /// Probes every core in `STREAMIT_TEST_CORES_DIR` and renders all its
+    /// settings tabs, checking every option the core lets a user see ends up
+    /// on some tab, under some label. Run against the real buildbot cores:
+    /// `STREAMIT_TEST_CORES_DIR=<dir of *_libretro.dll> cargo test -- --ignored every_real_core`
+    #[test]
+    #[ignore = "needs a folder of real cores in STREAMIT_TEST_CORES_DIR"]
+    fn every_real_core_renders_all_its_options() {
+        let dir = PathBuf::from(std::env::var_os("STREAMIT_TEST_CORES_DIR").expect("STREAMIT_TEST_CORES_DIR"));
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let dirs = ProbeDirs { system: scratch.path().join("system"), save: scratch.path().join("saves") };
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).expect("cores dir") {
+            let path = entry.expect("entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some(CORE_EXTENSION) {
+                continue;
+            }
+            let report = probe_cached(&path, &dirs).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            let html = render_groups(&report.options);
+            let shown: Vec<&CoreOption> =
+                report.options.options.iter().filter(|o| o.visible && !o.values.is_empty()).collect();
+            // The label of every rendered row, as a person reads it.
+            let rows: Vec<String> = html
+                .split("core-option-label\">")
+                .skip(1)
+                .filter_map(|s| s.split('<').next())
+                .map(decode_html)
+                .collect();
+            for option in &shown {
+                let label = option.short_label();
+                assert!(
+                    rows.iter().any(|row| row == label || row == &option.desc),
+                    "{}: option {} ({label}) is not on any tab",
+                    path.display(),
+                    option.key,
+                );
+            }
+            assert_eq!(rows.len(), shown.len(), "{}: one row per visible option", path.display());
+            eprintln!("{}: {} options rendered", path.display(), shown.len());
+            checked += 1;
+        }
+        assert!(checked > 0, "no cores in {}", dir.display());
     }
 
     #[test]

@@ -83,6 +83,17 @@ This repository builds two apps, and each entry says which one it affects:
   choice that cannot work.
 
 ### Fixed
+- **Client:** Opening Settings for the Mesen or VBA-M core crashed the app.
+  Settings now open for every core in the store.
+- **Client:** The stable (1.22.2) builds of Dolphin, BlastEm and FCEUmm list
+  their options only once a game is running, so the settings window showed
+  "no options" for them. It now says why and that the nightly builds list
+  them.
+- **Client:** The core settings window no longer writes to its state while it
+  is being drawn (a Dioxus warning).
+- **Client:** Tests render the core store card and the settings options to
+  HTML and check what they show, including a test that renders every option
+  of every real core (run against all 32 nightly and stable cores).
 - **Client:** The profile menu (Account, Playback settings, Controllers, Log out) was
   clipped by the top bar and could not be clicked. The bar now clips only
   sideways, so the menu drops down fully.

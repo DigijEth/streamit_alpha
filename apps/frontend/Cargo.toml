@@ -197,3 +197,6 @@ desktop = ["dioxus/desktop"]
 
 [dev-dependencies]
 tempfile = "3"
+# Renders components to HTML in tests, so what a screen shows is checked
+# without opening a window.
+dioxus-ssr = "0.7"

@@ -347,9 +347,13 @@ mod tests {
         let source = dir.path().join(format!("snes9x_libretro.{CORE_EXTENSION}"));
         std::fs::write(&source, b"core bytes").expect("write");
 
+        assert!(!is_installed(&home, "snes9x"));
         let name = install_from_path(&home, &source).expect("install");
         assert!(home.cores().join(&name).is_file());
         assert_eq!(installed_cores(&home), vec![name]);
+        // The store decides between Install and Settings from this.
+        assert!(is_installed(&home, "snes9x"));
+        assert!(!is_installed(&home, "mgba"));
     }
 
     /// The notice is asked once and remembered, so it does not nag.
