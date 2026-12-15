@@ -3,18 +3,17 @@
 //!
 //! # Where the protocol comes from
 //!
-//! Implemented from **ripcord's published protocol specification**
-//! (<https://github.com/altrhombus/ripcord>, `docs/protocol/`, Apache-2.0),
-//! an independent clean-room description of the Remote Play wire protocol.
-//! Section numbers in these docs (`spec §5.3`) refer to
-//! `ps5-remoteplay-v1-spec.md` there. No code from chiaki, chiaki-ng or any
-//! other AGPL/GPL client is used or ported.
+//! The Remote Play protocol is Sony's. StreamIt's implementation is its own
+//! Rust code. The protocol was learned from ripcord's published protocol
+//! notes (<https://github.com/altrhombus/ripcord>, `docs/protocol/`); section
+//! numbers in these docs (`spec §5.3`) refer to `ps5-remoteplay-v1-spec.md`
+//! there. No code from chiaki, chiaki-ng or any other client is used.
 //!
 //! # What is not in this crate
 //!
-//! The protocol depends on a few fixed values from Sony's own client: the
-//! per-field IV context keys and the session-key tables. Sony's values are
-//! **not shipped**; the user supplies them (see [`control::ContextKey`]).
+//! The protocol computes against fixed tables and keys from Sony's own
+//! client. They are **not shipped**; the user supplies them in a file
+//! ([`constants`]).
 //!
 //! # Layout
 //!
@@ -27,8 +26,10 @@
 //! - [`stream`]: ephemeral ECDH, the per-direction key schedule and the
 //!   per-packet encrypt-then-MAC of the Takion stream (spec §5).
 
+pub mod constants;
 pub mod control;
 pub mod discovery;
+pub mod registration;
 pub mod primitives;
 pub mod stream;
 

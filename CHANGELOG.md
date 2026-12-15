@@ -26,6 +26,12 @@ This repository builds two apps, and each entry says which one it affects:
   network (`SRCH` on UDP 9302 / 987, awake or rest mode, name, id and
   firmware) and waking one from rest mode (`WAKEUP`). `cargo run -p
   ps-remote-play --example discover` lists the consoles on this network.
+- **Client:** `ps-remote-play` step 3: the session key derivation for PS5
+  and PS4, the per-field context keys, the streaminfo IV, and pairing
+  crypto for both routes: PIN (the 8-digit code on the console) and account
+  (a PSN account ID, which can be entered by hand for offline jailbroken
+  consoles). Sony's tables and keys load from a user-supplied file
+  (`constants.rs`); none are shipped.
 - **Client:** **Channels** page (top nav, desktop). The first channel is
   **PlayStation Plus**: StreamIt opens Sony's PlayStation Plus app to stream
   PS Plus games from Sony's cloud. At startup it checks for

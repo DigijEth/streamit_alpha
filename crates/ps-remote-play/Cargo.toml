@@ -2,7 +2,7 @@
 name = "ps-remote-play"
 version.workspace = true
 edition.workspace = true
-description = "StreamIt's own PlayStation Remote Play client (PS4/PS5), implemented from ripcord's published protocol specification"
+description = "StreamIt's own PlayStation Remote Play client (PS4/PS5), in Rust"
 
 [dependencies]
 aes = "0.8"
@@ -17,6 +17,8 @@ p521 = { version = "0.13", features = ["ecdh"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 base64 = "0.22"
 thiserror = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 hex = "0.4"
