@@ -204,6 +204,17 @@ impl Kernel {
     /// memory: resolve, apply the disposition, make the overlay copy if
     /// we're going to write. Returns the file and the `Information` value.
     fn open_path(&mut self, path: &str, access: u32, disposition: u32, options: u32) -> Result<(OpenFile, u32), u32> {
+        // Partition 0 is the raw disk itself (the config sectors and the like).
+        // There is no real disk, so it's a scratch file of zeros kept on the E:
+        // drive under a name no game would pick; reads see zeros, writes stick.
+        if path.eq_ignore_ascii_case(r"\Device\Harddisk0\Partition0") {
+            let vpath = "E:\\$xbcl_partition0".to_string();
+            if !self.vfs.exists(&vpath) {
+                self.vfs.write(&vpath, &vec![0u8; 512 * 1024]).map_err(|_| STATUS_ACCESS_DENIED)?;
+            }
+            let host = self.vfs.resolve_write(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
+            return Ok((OpenFile { path: vpath, host, pos: 0, writable: true, directory: false }, FILE_OPENED));
+        }
         let target = self.namespace.resolve(path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
         let vpath = target.to_vfs_path();
         let existing = self.vfs.resolve_read(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
@@ -290,6 +301,11 @@ impl Kernel {
     // -----------------------------------------------------------------------
 
     pub(crate) fn nt_read_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, buffer: u32, length: u32, offset_ptr: u32) -> u32 {
+        // The raw disk has no real contents. Rather than hand a game zeros it
+        // will misread as a disk layout, say the read failed.
+        if matches!(self.handles.get(handle), Ok(Object::File(f)) if f.path.ends_with("$xbcl_partition0")) {
+            return fail(mem, iosb, 0xC000_0185); // STATUS_IO_DEVICE_ERROR
+        }
         let (host, pos, directory) = match self.handles.get(handle) {
             Ok(Object::File(f)) => (f.host.clone(), f.pos, f.directory),
             _ => return STATUS_INVALID_HANDLE,

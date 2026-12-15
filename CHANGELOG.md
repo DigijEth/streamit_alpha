@@ -124,6 +124,15 @@ This repository builds two apps, and each entry says which one it affects:
   to give game code its thread block. Also new: `NtQueryVolumeInformationFile`
   (a roomy fake 8 GB drive) and directory creation through `NtCreateFile`.
   82 kernel functions, 59 + 7 tests.
+- **Server:** the runner now gives game code its per-thread data without a
+  descriptor of its own (Windows refuses to make one for a 32-bit process on
+  64-bit Windows): a few unused slots of the thread block carry the Xbox's
+  values while game code runs and the originals come back whenever Rust code
+  runs. With that, the homebrew gets through all of XAPI's startup (drive
+  letters, TDATA/UDATA, section lookups, thread-local storage) in about 100
+  kernel calls. It now stops reading the raw disk's sector at 0x800 (a layout
+  XBCL doesn't know yet, so the raw disk reads fail and the game restarts
+  itself). The raw disk (`\Device\Harddisk0\Partition0`) opens as a scratch file.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

@@ -115,10 +115,16 @@ impl Runtime {
                     let id = self.next_dpc_id.fetch_add(1, Ordering::Relaxed);
                     let _ = std::thread::Builder::new().stack_size(GUEST_STACK).spawn(move || {
                         CURRENT.with(|c| c.set(id));
-                        let Ok(fs) = create_thread_block(0) else { return };
+                        let Ok(view) = create_thread_block(0) else { return };
+                        install_view(view);
                         // SAFETY: `routine` is the game's own DPC function (a stdcall taking
                         // the DPC, its context and two system arguments).
-                        unsafe { host::enter_guest(fs, routine, [dpc, context, 0, 0]) };
+                        unsafe {
+                            let f: extern "stdcall" fn(u32, u32, u32, u32) = std::mem::transmute(routine as usize);
+                            to_xbox();
+                            f(dpc, context, 0, 0);
+                            to_windows();
+                        }
                     });
                 }
             }
@@ -141,28 +147,35 @@ fn spawn_guest_thread(spec: ThreadSpec, is_entry: bool) {
     rt().gates.lock().unwrap_or_else(|e| e.into_inner()).insert(spec.id, Arc::clone(&gate));
     let _ = std::thread::Builder::new().stack_size(GUEST_STACK).spawn(move || {
         CURRENT.with(|c| c.set(spec.id));
-        let fs = match create_thread_block(spec.tls_size) {
-            Ok(fs) => fs,
+        let view = match create_thread_block(spec.tls_size) {
+            Ok(view) => view,
             Err(e) => {
                 rt().stop(Stop::Crashed(format!("couldn't set up a thread for the game: {e}")));
                 return;
             }
         };
+        install_view(view);
         gate.wait_open();
         // SAFETY: these are addresses inside the loaded game, called with the
-        // conventions the Xbox's own kernel used (the extra arguments are ignored).
+        // conventions the Xbox's own kernel used.
         unsafe {
+            to_xbox();
             if is_entry {
-                host::enter_guest(fs, spec.start_routine, [0; 4]);
-                // On a real console the kernel ends a thread whose function returns
-                // (the others can carry on, e.g. a title thread this one started),
-                // so we just log it and fall through to the normal thread exit.
-                rt().note("[t1] the entry point returned: the main thread ends".to_string());
+                let f: extern "C" fn() = std::mem::transmute(spec.start_routine as usize);
+                f();
             } else if spec.system_routine != 0 {
-                host::enter_guest(fs, spec.system_routine, [spec.start_routine, spec.context, 0, 0]);
+                let f: extern "stdcall" fn(u32, u32) = std::mem::transmute(spec.system_routine as usize);
+                f(spec.start_routine, spec.context);
             } else {
-                host::enter_guest(fs, spec.start_routine, [spec.context, 0, 0, 0]);
+                let f: extern "stdcall" fn(u32) = std::mem::transmute(spec.start_routine as usize);
+                f(spec.context);
             }
+            to_windows();
+        }
+        if is_entry {
+            // On a real console the kernel ends a thread whose function returns
+            // (others can carry on, e.g. a title thread this one started).
+            rt().note("[t1] the entry point returned: the main thread ends".to_string());
         }
         // The thread's function returned: that's a normal exit.
         let ordinal = exports::by_name("PsTerminateSystemThread").map_or(0, |e| u32::from(e.ordinal));
@@ -185,6 +198,13 @@ extern "system" {
 /// Every kernel stub calls this: `dispatch(ordinal, pointer to arguments)`.
 /// The result goes back in EDX:EAX.
 extern "C" fn dispatch(ordinal: u32, args: *const u32) -> u64 {
+    to_windows(); // Rust runs with Windows' thread block; the game's view comes back on return
+    let result = dispatch_inner(ordinal, args);
+    to_xbox();
+    result
+}
+
+fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
     let rt = rt();
     let export = exports::by_ordinal(ordinal);
     let count = export.map_or(0, |e| stubs::arg_count(e.abi));
@@ -199,10 +219,11 @@ extern "C" fn dispatch(ordinal: u32, args: *const u32) -> u64 {
     let shown = argv.iter().take(10).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(", ");
     // For file opens, say which file: it is by far the most useful thing to see.
     let strs = if name == "RtlEqualString" { ansi_at(argv.first().copied().unwrap_or(0)).zip(ansi_at(argv.get(1).copied().unwrap_or(0))).map(|(a, b)| format!("  {a:?} vs {b:?}")) } else { None };
+    let io = if name == "NtReadFile" || name == "NtWriteFile" { xbcl_xbox::GuestMemory::read_u64(&HostMemory, argv.get(7).copied().unwrap_or(0)).map(|o| format!("  at offset {o:#x}, {} bytes", argv.get(6).copied().unwrap_or(0))) } else { None };
     let link = if name == "IoCreateSymbolicLink" { ansi_at(argv.first().copied().unwrap_or(0)).zip(ansi_at(argv.get(1).copied().unwrap_or(0))).map(|(a, b)| format!("  {a:?} -> {b:?}")) } else { None };
     let path = if matches!(name, "NtOpenFile" | "NtCreateFile") { object_name(argv.get(2).copied().unwrap_or(0)) } else { None };
     let path = path.map(|p| format!("  path={p:?}")).unwrap_or_default();
-    let path = format!("{path}{}{}", link.unwrap_or_default(), strs.unwrap_or_default());
+    let path = format!("{path}{}{}{}", io.unwrap_or_default(), link.unwrap_or_default(), strs.unwrap_or_default());
     rt.note(format!("[t{id}] {name}({shown}) -> {out:?}{path}"));
 
     match out {
@@ -318,14 +339,14 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
                 block
             }
             Some(e) => {
-                let code = stubs::build(ordinal, e.abi, dispatch as *const () as usize as u32, host::current_fs()).ok_or("no stub for a function")?;
+                let code = stubs::build(ordinal, e.abi, dispatch as *const () as usize as u32).ok_or("no stub for a function")?;
                 let at = stub_area + (i * 64) as u32;
                 xbcl_xbox::GuestMemory::write(&mut mem, at, &code);
                 at
             }
             // An import with no such export: point it at a stub that reports the ordinal.
             None => {
-                let code = stubs::build(ordinal, Abi::Cdecl, dispatch as *const () as usize as u32, host::current_fs()).ok_or("no stub")?;
+                let code = stubs::build(ordinal, Abi::Cdecl, dispatch as *const () as usize as u32).ok_or("no stub")?;
                 let at = stub_area + (i * 64) as u32;
                 xbcl_xbox::GuestMemory::write(&mut mem, at, &code);
                 at
@@ -448,6 +469,7 @@ unsafe extern "system" fn on_exception(info: *const ExceptionPointers) -> i32 {
     if !fatal || RUNTIME.get().is_none() {
         return CONTINUE_SEARCH;
     }
+    to_windows(); // give Windows its thread block back before anything else
     let reg = |i: usize| ctx.add(CTX_EDI + i).read();
     let (edi, esi, ebx, edx, ecx, eax, ebp, eip) = (reg(0), reg(1), reg(2), reg(3), reg(4), reg(5), reg(6), reg(7));
     let esp = reg(10);
@@ -487,27 +509,86 @@ pub(crate) fn install_crash_handler() {
 }
 
 // ---------------------------------------------------------------------------
-// The thread block (what the game's FS points at)
+// The thread block (what the game finds through FS)
 // ---------------------------------------------------------------------------
 //
-// Layout of the 8 KB block each guest thread gets, following the Xbox's
-// per-processor control block (KPCR):
+// Xbox code finds per-thread data through FS, like NT code: `fs:[0x28]` is
+// the current thread, `fs:[4]` the TLS table, and so on. Windows points FS at
+// *its* thread block (the TEB), and a 32-bit process on 64-bit Windows can't
+// make a second segment of its own (Windows refuses; we tried), so the game
+// shares the TEB. A handful of TEB slots are ones Windows doesn't need while
+// game code is running, so for each guest thread we put the Xbox's values in
+// them:
 //
-//   +0x000  exception list (the SEH chain, -1 = empty)
-//   +0x004  TLS table: points at an array whose entry [tls index] is the
-//           thread's TLS block (how the XDK's compiler reads `__declspec(thread)`)
-//   +0x018  self pointer, +0x01C self pcr
-//   +0x020  pointer to the processor block at +0x028
-//   +0x024  current IRQL (0 = normal code)
-//   +0x028  processor block: its first field is the current thread object
-//   +0x400  the thread object; its +0x28 is the TLS data pointer
-//   +0x800  the TLS table array
+//   fs:[0x04]  TLS table   (Windows: stack base)
+//   fs:[0x1C]  self pcr    (Windows: environment pointer)
+//   fs:[0x20]  processor block pointer (Windows: process id)
+//   fs:[0x24]  IRQL in the low byte (Windows: thread id)
+//   fs:[0x28]  current thread (Windows: RPC handle)
 //
-// What the game reads from these comes from watching real games' code, so
-// treat the exact offsets as "works for what we have seen" and extend as
-// more is found.
+// Any time Rust code runs (every kernel call, and when a thread starts or
+// ends) the original Windows values go back, and the game's come back as the
+// call returns: `to_windows` and `to_xbox`. If Windows needs a slot while the
+// game runs, say to dispatch an exception, our crash handler puts the
+// originals back first.
+//
+// The Xbox values live in an 8 KB block per thread:
+//   +0x000 empty SEH chain marker; +0x028 the processor block (first field:
+//   the current thread); +0x400 the thread object, whose +0x28 is the TLS
+//   data pointer; +0x800 the TLS table (entry [tls index] -> TLS block).
+// Exact offsets come from watching real code, so treat them as "works for
+// what we have seen" and extend as more turns up.
 
-fn create_thread_block(requested_tls: u32) -> Result<u16, String> {
+const SLOTS: [usize; 5] = [0x04, 0x1C, 0x20, 0x24, 0x28];
+
+type View = [u32; 5];
+
+thread_local! {
+    /// (the Xbox view, the Windows originals) for this thread, once installed.
+    static VIEWS: Cell<Option<(View, View)>> = const { Cell::new(None) };
+}
+
+fn teb() -> usize {
+    let teb: usize;
+    // SAFETY: reads this thread's TEB pointer from FS.
+    unsafe { std::arch::asm!("mov {}, fs:[0x18]", out(reg) teb) };
+    teb
+}
+
+fn write_slots(values: &View) {
+    let base = teb();
+    for (slot, v) in SLOTS.iter().zip(values) {
+        // SAFETY: these TEB slots are this thread's own and, per the table above, unused while swapped.
+        unsafe { ((base + slot) as *mut u32).write(*v) };
+    }
+}
+
+fn install_view(xbox: View) {
+    let base = teb();
+    // SAFETY: reading this thread's own TEB slots.
+    let windows: View = std::array::from_fn(|i| unsafe { ((base + SLOTS[i]) as *const u32).read() });
+    // The IRQL byte lives in the low byte of the thread-id slot, and Windows
+    // uses that slot to tell critical-section owners apart, so each thread
+    // gets a distinct value with a zero low byte.
+    let mut xbox = xbox;
+    xbox[1] = base as u32; // self pcr: the FS base
+    xbox[3] = windows[3] << 8;
+    VIEWS.with(|v| v.set(Some((xbox, windows))));
+}
+
+fn to_xbox() {
+    if let Some((xbox, _)) = VIEWS.with(Cell::get) {
+        write_slots(&xbox);
+    }
+}
+
+fn to_windows() {
+    if let Some((_, windows)) = VIEWS.with(Cell::get) {
+        write_slots(&windows);
+    }
+}
+
+fn create_thread_block(requested_tls: u32) -> Result<View, String> {
     const BLOCK: u32 = 0x2000;
     let block = host::alloc(0, BLOCK as usize).ok_or("out of memory for a thread block")?;
     let (start, end, zero_fill) = rt().tls_template.unwrap_or((0, 0, 0));
@@ -524,14 +605,14 @@ fn create_thread_block(requested_tls: u32) -> Result<u16, String> {
         }
     }
     let thread_object = block + 0x400;
-    let tls_table = block + 0x800;
+    // The game's TLS index variable holds 0xFFFFFFFB (-5) as it comes off the
+    // disc and nothing in the kernel rewrites it, so the entry it reads is the
+    // one 20 bytes *before* the table pointer. Put the TLS pointer there, and
+    // at index 0 as well for programs that use a plain zero index.
+    let tls_table = block + 0x820;
     mem.write_u32(thread_object + 0x28, tls);
-    mem.write_u32(tls_table, tls); // slot for TLS index 0
-    mem.write_u32(block, u32::MAX); // empty SEH chain
-    mem.write_u32(block + 4, tls_table);
-    mem.write_u32(block + 0x18, block);
-    mem.write_u32(block + 0x1C, block);
-    mem.write_u32(block + 0x20, block + 0x28);
+    mem.write_u32(tls_table, tls);
+    mem.write_u32(tls_table - 20, tls);
     mem.write_u32(block + 0x28, thread_object);
-    host::new_data_segment(block, BLOCK)
+    Ok([tls_table, 0, block + 0x28, 0, thread_object])
 }
