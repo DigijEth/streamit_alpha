@@ -90,16 +90,21 @@ pub struct OpenFile {
 // ---------------------------------------------------------------------------
 
 /// Reads an `ANSI_STRING` (`u16` length, `u16` maximum length, `u32`
-/// buffer) and the text it points at.
-fn read_ansi_string(mem: &dyn GuestMemory, ptr: u32) -> Option<String> {
+/// buffer) and the bytes it points at.
+pub(crate) fn read_ansi_string_bytes(mem: &dyn GuestMemory, ptr: u32) -> Option<Vec<u8>> {
     let len = usize::from(mem.read_u16(ptr)?);
     let buffer = mem.read_u32(ptr.checked_add(4)?)?;
     let mut bytes = vec![0u8; len];
     if len > 0 && !mem.read(buffer, &mut bytes) {
         return None;
     }
-    // Paths are ASCII in practice; lossy keeps a stray byte from being fatal.
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(bytes)
+}
+
+/// The same, as text. Paths are ASCII in practice; lossy keeps a stray byte
+/// from being fatal.
+fn read_ansi_string(mem: &dyn GuestMemory, ptr: u32) -> Option<String> {
+    read_ansi_string_bytes(mem, ptr).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// The name out of an `OBJECT_ATTRIBUTES` (`u32` root handle, `u32` pointer

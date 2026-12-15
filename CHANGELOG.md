@@ -65,6 +65,15 @@ This repository builds two apps, and each entry says which one it affects:
 - **Server:** two small easter eggs, both harmless: a game that `DbgPrint`s
   "xyzzy" gets "Nothing happens." in the debug log, and `xbcl xyzzy` answers
   like the old cave.
+- **Server:** `xbcl-xbox` gains virtual memory (`NtAllocateVirtualMemory`,
+  `NtFreeVirtualMemory`, `NtQueryVirtualMemory`: page-aligned, zeroed pages, a
+  requested address honoured or refused, committing inside a reserved range
+  without wiping it), the time functions (`KeQuerySystemTime` in NT 1601-epoch
+  ticks, `KeQueryInterruptTime`) and the string and memory helpers
+  (`RtlEqualString`, `RtlCompareMemoryUlong`, ANSI to Unicode and back, and
+  their free functions). 36 kernel functions in all, 44 tests (also run as
+  32-bit programs). XBCL now implements 32 of the real homebrew program's 95
+  kernel imports. Page protection and real reserve/commit are not modelled.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

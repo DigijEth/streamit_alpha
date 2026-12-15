@@ -47,6 +47,31 @@ impl GuestHeap {
         Some(addr)
     }
 
+    /// Claims exactly `addr..addr+size` if nothing else is using any of it.
+    /// (Virtual-memory callers sometimes ask for a particular address.)
+    pub fn alloc_at(&mut self, addr: u32, size: u32) -> bool {
+        let end = u64::from(addr) + u64::from(size);
+        if size == 0 || addr < self.start || end > u64::from(self.end) {
+            return false;
+        }
+        let clash = self.blocks.iter().any(|(&a, &l)| u64::from(a) < end && u64::from(addr) < u64::from(a) + u64::from(l));
+        if !clash {
+            self.blocks.insert(addr, size);
+        }
+        !clash
+    }
+
+    /// The block (start, size) that contains `addr`, if any.
+    pub fn block_containing(&self, addr: u32) -> Option<(u32, u32)> {
+        let (&start, &len) = self.blocks.range(..=addr).next_back()?;
+        (u64::from(addr) < u64::from(start) + u64::from(len)).then_some((start, len))
+    }
+
+    /// Where the next block after `addr` starts, or the end of the heap.
+    pub fn next_block_start(&self, addr: u32) -> u32 {
+        self.blocks.range(addr.saturating_add(1)..).next().map_or(self.end, |(&a, _)| a)
+    }
+
     /// Frees the block at `addr`, returning its size; `None` if `addr` is
     /// not the start of an allocated block (a bad or repeated free).
     pub fn free(&mut self, addr: u32) -> Option<u32> {
@@ -106,6 +131,26 @@ mod tests {
         let mut tiny = GuestHeap::new(0, 32);
         assert!(tiny.alloc(32, 16).is_some());
         assert!(tiny.alloc(1, 16).is_none(), "full");
+    }
+
+    #[test]
+    fn a_specific_address_can_be_claimed_and_blocks_can_be_found() {
+        let mut heap = GuestHeap::new(0x1000, 0x9000);
+        assert!(heap.alloc_at(0x3000, 0x2000));
+        assert!(!heap.alloc_at(0x4000, 0x1000), "overlaps the first");
+        assert!(!heap.alloc_at(0x2800, 0x1000), "overlaps its start");
+        assert!(!heap.alloc_at(0x8000, 0x2000), "runs past the end");
+        assert!(!heap.alloc_at(0x500, 0x100), "starts before the heap");
+        assert!(!heap.alloc_at(0x6000, 0), "zero-sized");
+        assert!(heap.alloc_at(0x5000, 0x1000), "touching is fine");
+
+        assert_eq!(heap.block_containing(0x3000), Some((0x3000, 0x2000)));
+        assert_eq!(heap.block_containing(0x4FFF), Some((0x3000, 0x2000)));
+        assert_eq!(heap.block_containing(0x5000), Some((0x5000, 0x1000)));
+        assert_eq!(heap.block_containing(0x2FFF), None);
+        assert_eq!(heap.block_containing(0x6000), None, "one past the end is outside");
+        assert_eq!(heap.next_block_start(0x1000), 0x3000);
+        assert_eq!(heap.next_block_start(0x6000), 0x9000, "no more blocks: the end of the heap");
     }
 
     #[test]

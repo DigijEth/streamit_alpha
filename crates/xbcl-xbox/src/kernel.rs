@@ -28,6 +28,8 @@ pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
 pub const STATUS_NO_MEMORY: u32 = 0xC000_0017;
 // The file functions need a few more. Values are the standard NT ones;
 // the three marked (*) are not in nxdk's short list but are universal.
+pub const STATUS_BUFFER_OVERFLOW: u32 = 0x8000_0005;
+pub const STATUS_CONFLICTING_ADDRESSES: u32 = 0xC000_0018; // (*)
 pub const STATUS_INVALID_INFO_CLASS: u32 = 0xC000_0003; // (*)
 pub const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004; // (*)
 pub const STATUS_END_OF_FILE: u32 = 0xC000_0011;
@@ -52,25 +54,36 @@ pub const IMPLEMENTED: &[&str] = &[
     "ExQueryPoolBlockSize",
     "HalReturnToFirmware",
     "IoCreateSymbolicLink",
+    "KeQueryInterruptTime",
     "KeQueryPerformanceCounter",
     "KeQueryPerformanceFrequency",
+    "KeQuerySystemTime",
     "MmAllocateContiguousMemory",
     "MmFreeContiguousMemory",
+    "NtAllocateVirtualMemory",
     "NtClearEvent",
     "NtClose",
     "NtCreateEvent",
     "NtCreateFile",
     "NtFlushBuffersFile",
+    "NtFreeVirtualMemory",
     "NtOpenFile",
     "NtOpenSymbolicLinkObject",
     "NtQueryFullAttributesFile",
     "NtQueryInformationFile",
     "NtQuerySymbolicLinkObject",
+    "NtQueryVirtualMemory",
     "NtReadFile",
     "NtSetEvent",
     "NtSetInformationFile",
     "NtWriteFile",
+    "RtlAnsiStringToUnicodeString",
+    "RtlCompareMemoryUlong",
+    "RtlEqualString",
+    "RtlFreeAnsiString",
+    "RtlFreeUnicodeString",
     "RtlInitAnsiString",
+    "RtlUnicodeStringToAnsiString",
 ];
 
 /// Whether the kernel layer implements the function with this ordinal.
@@ -122,6 +135,8 @@ pub enum Object {
 struct Clock {
     start: Instant,
     fixed: Option<Duration>,
+    /// Pins the wall-clock time too (100 ns units since 1601), for tests.
+    fixed_wall: Option<u64>,
 }
 
 impl Clock {
@@ -143,6 +158,9 @@ pub struct Kernel {
     pub vfs: Vfs,
     /// Symbolic links and devices: how `\??\D:\x` becomes `D:\x`.
     pub namespace: Namespace,
+    /// Pages for `NtAllocateVirtualMemory`; empty until the runner calls
+    /// [`Kernel::set_virtual_range`].
+    pub virtual_memory: GuestHeap,
     /// Text the game sent to `DbgPrint` (the format string only; variable
     /// arguments are not formatted).
     pub debug_output: Vec<String>,
@@ -157,14 +175,32 @@ impl Kernel {
             handles: HandleTable::new(),
             vfs: Vfs::new(),
             namespace: Namespace::new(),
+            virtual_memory: GuestHeap::new(0, 0),
             debug_output: Vec::new(),
-            clock: Clock { start: Instant::now(), fixed: None },
+            clock: Clock { start: Instant::now(), fixed: None, fixed_wall: None },
         }
     }
 
     /// Pins the time the game sees (for tests); `None` goes back to real time.
     pub fn set_fixed_time(&mut self, elapsed: Option<Duration>) {
         self.clock.fixed = elapsed;
+    }
+
+    /// Pins the wall-clock time the game sees (100 ns units since 1601-01-01,
+    /// the NT epoch) for tests; `None` goes back to the real clock.
+    pub fn set_fixed_system_time(&mut self, ticks: Option<u64>) {
+        self.clock.fixed_wall = ticks;
+    }
+
+    /// The NT system time: 100 ns ticks since 1601, which is 369 years before
+    /// the Unix epoch everything else counts from. Gotcha worth the comment:
+    /// 11644473600 seconds is that gap.
+    fn system_time(&self) -> u64 {
+        const UNIX_TO_NT_100NS: u64 = 11_644_473_600 * 10_000_000;
+        self.clock.fixed_wall.unwrap_or_else(|| {
+            let since_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            UNIX_TO_NT_100NS + (since_unix.as_nanos() / 100) as u64
+        })
     }
 
     /// Runs the kernel function with this ordinal.
@@ -199,6 +235,29 @@ impl Kernel {
             // Files. NtCreateFile's arguments are: handle out, access, object
             // attributes, status block, allocation size, file attributes, share
             // mode, disposition, options; hence a(7) and a(8) below.
+            // Time. The interrupt time is how long the box has been "on", in the
+            // same 100 ns units as the system time.
+            "KeQueryInterruptTime" => Outcome::Return64((self.clock.elapsed().as_nanos() / 100) as u64),
+            "KeQuerySystemTime" => {
+                let now = self.system_time();
+                if mem.write_u64(a(0), now) {
+                    Outcome::Return(0)
+                } else {
+                    Outcome::BadAddress
+                }
+            }
+            // Virtual memory, strings and memory helpers live in their own files.
+            "NtAllocateVirtualMemory" => Outcome::Return(self.nt_allocate_virtual_memory(mem, a(0), a(2), a(3))),
+            "NtFreeVirtualMemory" => Outcome::Return(self.nt_free_virtual_memory(mem, a(0), a(1), a(2))),
+            "NtQueryVirtualMemory" => Outcome::Return(self.nt_query_virtual_memory(mem, a(0), a(1))),
+            "RtlEqualString" => Outcome::Return(self.rtl_equal_string(mem, a(0), a(1), a(2))),
+            "RtlCompareMemoryUlong" => Outcome::Return(self.rtl_compare_memory_ulong(mem, a(0), a(1), a(2))),
+            "RtlAnsiStringToUnicodeString" => Outcome::Return(self.rtl_ansi_to_unicode(mem, a(0), a(1), a(2))),
+            "RtlUnicodeStringToAnsiString" => Outcome::Return(self.rtl_unicode_to_ansi(mem, a(0), a(1), a(2))),
+            "RtlFreeAnsiString" | "RtlFreeUnicodeString" => {
+                self.rtl_free_string(mem, a(0));
+                Outcome::Return(0)
+            }
             "NtCreateFile" => Outcome::Return(self.nt_create_file(mem, a(0), a(1), a(2), a(3), a(7), a(8))),
             // NtOpenFile is NtCreateFile that only ever opens (disposition 1).
             "NtOpenFile" => Outcome::Return(self.nt_create_file(mem, a(0), a(1), a(2), a(3), 1, a(5))),
@@ -411,6 +470,27 @@ mod tests {
         kernel.call(&mut mem, ord("NtCreateEvent"), &[0x30100, 0, 1, 1]);
         let handle = mem.read_u32(0x30100).unwrap();
         assert!(matches!(kernel.handles.get(handle), Ok(Object::Event { signaled: true, synchronization: true })));
+    }
+
+    #[test]
+    fn the_clock_reports_nt_system_time_and_time_since_boot() {
+        let (mut kernel, mut mem) = setup();
+        // 2001-11-15 00:00:00 UTC, the Xbox launch day, in 100 ns ticks since 1601.
+        let launch = (11_644_473_600u64 + 1_005_782_400) * 10_000_000;
+        kernel.set_fixed_system_time(Some(launch));
+        assert_eq!(kernel.call(&mut mem, ord("KeQuerySystemTime"), &[0x30000]), Outcome::Return(0));
+        assert_eq!(mem.read_u64(0x30000), Some(launch));
+        assert_eq!(kernel.call(&mut mem, ord("KeQuerySystemTime"), &[0xFFFF_0000]), Outcome::BadAddress);
+
+        kernel.set_fixed_time(Some(Duration::from_millis(2500)));
+        assert_eq!(kernel.call(&mut mem, ord("KeQueryInterruptTime"), &[]), Outcome::Return64(25_000_000), "2.5 s in 100 ns ticks");
+
+        // Real time: after 2020 and before 2100, which catches a wrong epoch.
+        kernel.set_fixed_system_time(None);
+        kernel.call(&mut mem, ord("KeQuerySystemTime"), &[0x30000]);
+        let now = mem.read_u64(0x30000).unwrap();
+        let year = |y: u64| (11_644_473_600 + (y - 1970) * 31_556_952) * 10_000_000;
+        assert!(now > year(2020) && now < year(2100), "{now}");
     }
 
     #[test]

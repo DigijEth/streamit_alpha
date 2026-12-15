@@ -12,6 +12,8 @@
 //! - [`heap`]: the allocator behind the kernel's memory functions.
 //! - [`namespace`]: how names like `\??\D:` resolve to devices and drives.
 //! - [`files`]: the file and symbolic-link functions of the kernel.
+//! - [`vm`]: virtual memory (`NtAllocateVirtualMemory` and friends).
+//! - [`rtl`]: the string and memory helpers (`Rtl*`).
 //! - [`kernel`]: the kernel functions themselves, added a few at a time; the
 //!   rest are reported by name when a game calls them.
 //!
@@ -23,6 +25,8 @@ pub mod heap;
 pub mod kernel;
 pub mod memory;
 pub mod namespace;
+pub mod rtl;
+pub mod vm;
 
 pub use kernel::{Kernel, Outcome};
 pub use memory::{FlatMemory, GuestMemory};
