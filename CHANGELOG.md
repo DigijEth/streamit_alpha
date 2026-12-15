@@ -26,6 +26,10 @@ This repository builds two apps, and each entry says which one it affects:
   network (`SRCH` on UDP 9302 / 987, awake or rest mode, name, id and
   firmware) and waking one from rest mode (`WAKEUP`). `cargo run -p
   ps-remote-play --example discover` lists the consoles on this network.
+  Verified against a real PS5 on the LAN. It takes an optional target
+  address, since with a VPN active (NordLynx here) `255.255.255.255` leaves
+  through the VPN and reaches no console; the network's own broadcast
+  address works.
 - **Client:** `ps-remote-play` step 3: the session key derivation for PS5
   and PS4, the per-field context keys, the streaminfo IV, and pairing
   crypto for both routes: PIN (the 8-digit code on the console) and account
