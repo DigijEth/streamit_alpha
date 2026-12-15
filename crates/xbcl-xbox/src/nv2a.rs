@@ -469,6 +469,27 @@ impl Nv2a {
         // Prefer what the display hardware is told to scan out; the game also tells the kernel
         // (AvSetDisplayMode) where its frame buffer is, which is the fallback. Only when neither is
         // known is the last render target shown.
+        // Anti-aliased rendering draws into a surface twice the display size. Games then show it by a
+        // path not modelled yet, so when the display buffer is still empty, show that surface
+        // averaged down 2x2 (the same picture a resolve would give).
+        if let Some((fb, pitch)) = display {
+            let blank = self.kelvin.read_frame_as(mem, crate::kelvin::ColorFormat::R5G6B5, fb & 0x03FF_FFFF, pitch, 640, 480).is_none_or(|f| f.rgba.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]));
+            let (w, h) = self.kelvin.size();
+            if blank && w >= 1280 && h >= 960 {
+                if let Some(big) = self.kelvin.read_frame(mem, self.kelvin.color_offset, self.kelvin.pitch, w, h) {
+                    let mut rgba = Vec::with_capacity(640 * 480 * 4);
+                    for y in 0..480usize {
+                        for x in 0..640usize {
+                            for c in 0..4 {
+                                let at = |dx: usize, dy: usize| u32::from(big.rgba[(((2 * y + dy) * w as usize) + 2 * x + dx) * 4 + c]);
+                                rgba.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4) as u8);
+                            }
+                        }
+                    }
+                    return Some(xbcl_common::Frame { width: 640, height: 480, rgba });
+                }
+            }
+        }
         if shown == 0 {
             if let Some((fb, pitch)) = display {
                 // The pixel size follows from the pitch for a 640-wide picture: 2 bytes means 16-bit colour.
