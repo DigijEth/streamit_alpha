@@ -9,6 +9,13 @@
   depth testing, blending and the pixel combiners are not done yet. The
   homebrew's splash screen now shows its yellow textured sphere under the
   credits text, with visible gaps where depth and ordering still matter.
+- **Server:** depth testing (a 16- or 24-bit zeta surface, cleared with the
+  surface and compared per pixel with the game's chosen function), and a
+  begin/end pair now collects every vertex between them before assembling
+  primitives, because games split one mesh into draw calls of at most 256
+  vertices and a triangle can straddle two. With that, the homebrew's splash
+  screen renders correctly: a yellow textured Pac-Man with its mouth open,
+  above the credits text. Lighting, blending and the pixel combiners remain.
 
 All notable changes to StreamIt are recorded here. Every change gets an
 entry under **Unreleased** as it is made; when a release is cut, that section

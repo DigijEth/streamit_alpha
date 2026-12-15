@@ -54,6 +54,9 @@ pub const SET_CONTEXT_DMA_VERTEX_A: u32 = 0x19C;
 /// position straight to window coordinates before the divide by w.
 pub const SET_COMPOSITE_MATRIX: u32 = 0x680;
 pub const SET_TRANSFORM_EXECUTION_MODE: u32 = 0x1E94;
+pub const SET_DEPTH_TEST_ENABLE: u32 = 0x30C;
+pub const SET_DEPTH_FUNC: u32 = 0x354;
+pub const SET_DEPTH_MASK: u32 = 0x35C;
 pub const SET_TEXTURE_OFFSET: u32 = 0x1B00;
 pub const SET_TEXTURE_FORMAT: u32 = 0x1B04;
 pub const SET_TEXTURE_CONTROL1: u32 = 0x1B0C;
@@ -124,6 +127,10 @@ pub struct Kelvin {
     /// Vertex data arrays: where each lives (offset, with bit 31 choosing window B) and its layout.
     array_offset: [u32; 16],
     array_format: [u32; 16],
+    depth_test: bool,
+    depth_func: u32,
+    depth_write: bool,
+    zeta_pitch: u32,
     composite: [f32; 16],
     exec_mode: u32,
     texture_offset: u32,
@@ -137,9 +144,15 @@ pub struct Kelvin {
     pub dma_b_base: u32,
     /// The primitive being drawn (0 = none): 5 triangles, 6 strip, 7 fan, 8 quads, ...
     primitive: u32,
+    /// Vertices gathered since the last Begin; drawn when the game says End.
+    pending: Vec<crate::vsh::Output>,
     /// Triangles actually rasterised, and how many were skipped (off-screen or degenerate).
     pub triangles_drawn: u64,
     pub triangles_skipped: u64,
+    /// Why triangles were skipped: behind the camera (w <= 0), degenerate, off-screen.
+    pub skipped_behind: u64,
+    pub skipped_degenerate: u64,
+    pub skipped_offscreen: u64,
     /// A description of the first draw call, for reports.
     pub first_draw: Option<String>,
     /// The methods that arrived just before the first draw (a rolling window, frozen at it).
@@ -164,6 +177,10 @@ impl Kelvin {
         self.dma_b_handle
     }
 
+    fn zeta_is_16_bit(&self) -> bool {
+        (self.surface_format >> 4) & 0xF == 1
+    }
+
     pub fn color_format(&self) -> ColorFormat {
         ColorFormat::from_bits(self.surface_format & 0xF)
     }
@@ -186,7 +203,10 @@ impl Kelvin {
             SET_SURFACE_CLIP_HORIZONTAL => self.clip_horizontal = data,
             SET_SURFACE_CLIP_VERTICAL => self.clip_vertical = data,
             SET_SURFACE_FORMAT => self.surface_format = data,
-            SET_SURFACE_PITCH => self.pitch = data & 0xFFFF,
+            SET_SURFACE_PITCH => {
+                self.pitch = data & 0xFFFF;
+                self.zeta_pitch = data >> 16;
+            }
             SET_SURFACE_COLOR_OFFSET => self.color_offset = data,
             SET_SURFACE_ZETA_OFFSET => self.zeta_offset = data,
             SET_ZSTENCIL_CLEAR_VALUE => self.zstencil_clear = data,
@@ -208,8 +228,20 @@ impl Kelvin {
                 self.vertices_seen += u64::from(data >> 24) + 1;
                 self.draw(mem, data & 0x00FF_FFFF, (data >> 24) + 1);
             }
-            SET_BEGIN_END => self.primitive = data,
+            SET_BEGIN_END => {
+                // A "begin" (non-zero) starts collecting vertices; the matching "end" (zero)
+                // draws them all at once. Games split one big mesh into many draw calls of at
+                // most 256 vertices, and a triangle can straddle two of them, so the assembly
+                // has to see the whole run.
+                if data == 0 {
+                    self.flush(mem);
+                }
+                self.primitive = data;
+            }
             SET_TRANSFORM_EXECUTION_MODE => self.exec_mode = data,
+            SET_DEPTH_TEST_ENABLE => self.depth_test = data != 0,
+            SET_DEPTH_FUNC => self.depth_func = data,
+            SET_DEPTH_MASK => self.depth_write = data != 0,
             SET_TEXTURE_OFFSET => self.texture_offset = data,
             SET_TEXTURE_FORMAT => self.texture_format = data,
             SET_TEXTURE_CONTROL1 => self.texture_control1 = data,
@@ -360,6 +392,12 @@ impl Kelvin {
             let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| format!("{:08x} {:08x} {:08x} {:08x}", w[0], w[1], w[2], w[3])).collect();
             self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])));
         }
+        self.pending.extend(outputs);
+    }
+
+    /// Assembles and draws the collected vertices as the current primitive type.
+    fn flush(&mut self, mem: &mut dyn GuestMemory) {
+        let outputs = std::mem::take(&mut self.pending);
         let triangles: Vec<[usize; 3]> = match self.primitive {
             5 => (0..outputs.len() / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect(),
             6 => (0..outputs.len().saturating_sub(2)).map(|t| if t % 2 == 0 { [t, t + 1, t + 2] } else { [t + 1, t, t + 2] }).collect(),
@@ -380,13 +418,16 @@ impl Kelvin {
     fn triangle(&mut self, mem: &mut dyn GuestMemory, v: [crate::vsh::Output; 3]) {
         if self.pitch == 0 || v.iter().any(|o| o.o[0][3] <= 0.0) {
             self.triangles_skipped += 1;
+            self.skipped_behind += 1;
             return;
         }
+        let zs: [f32; 3] = std::array::from_fn(|i| v[i].o[0][2] / v[i].o[0][3]);
         let p: [(f32, f32); 3] = std::array::from_fn(|i| (v[i].o[0][0] / v[i].o[0][3], v[i].o[0][1] / v[i].o[0][3]));
         let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
         let (width, height) = self.size();
         if area == 0.0 || !area.is_finite() || width == 0 || height == 0 {
             self.triangles_skipped += 1;
+            self.skipped_degenerate += 1;
             return;
         }
         let min_x = p.iter().map(|q| q.0).fold(f32::MAX, f32::min).floor().max(0.0) as i64;
@@ -395,6 +436,7 @@ impl Kelvin {
         let max_y = p.iter().map(|q| q.1).fold(f32::MIN, f32::max).ceil().min(height as f32 - 1.0) as i64;
         if min_x > max_x || min_y > max_y {
             self.triangles_skipped += 1;
+            self.skipped_offscreen += 1;
             return;
         }
         self.triangles_drawn += 1;
@@ -409,6 +451,37 @@ impl Kelvin {
                 let w2 = 1.0 - w0 - w1;
                 if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                     continue;
+                }
+                // Depth: the vertex programs put z/w in window units (0 near .. 2^24-1 far for a
+                // 24-bit buffer; 2^16-1 for 16-bit).
+                let z = (w0 * zs[0] + w1 * zs[1] + w2 * zs[2]).clamp(0.0, 16_777_215.0);
+                if self.depth_test && self.zeta_pitch != 0 {
+                    let (bytes, zmax) = if self.zeta_is_16_bit() { (2u32, 65_535.0f32) } else { (4, 16_777_215.0) };
+                    let zv = if bytes == 2 { (z / 256.0).min(zmax) } else { z } as u32;
+                    let at = RAM_WINDOW.wrapping_add(self.zeta_offset).wrapping_add(y as u32 * self.zeta_pitch + x as u32 * bytes);
+                    let stored = if bytes == 2 { mem.read_u16(at).map(u32::from) } else { mem.read_u32(at).map(|v| v >> 8) };
+                    let Some(old) = stored else { continue };
+                    let pass = match self.depth_func {
+                        0x200 => false,
+                        0x201 => zv < old,
+                        0x202 => zv == old,
+                        0x203 => zv <= old,
+                        0x204 => zv > old,
+                        0x205 => zv != old,
+                        0x206 => zv >= old,
+                        _ => true,
+                    };
+                    if !pass {
+                        continue;
+                    }
+                    if self.depth_write {
+                        if bytes == 2 {
+                            mem.write(at, &(zv as u16).to_le_bytes());
+                        } else {
+                            let low = mem.read_u32(at).map_or(0, |v| v & 0xFF);
+                            mem.write_u32(at, (zv << 8) | low);
+                        }
+                    }
                 }
                 let mut rgba = [0.0f32; 4];
                 for (c, channel) in rgba.iter_mut().enumerate() {
@@ -433,6 +506,21 @@ impl Kelvin {
     /// stencil clears (bits 0-1) have nothing to clear until depth testing exists.
     fn clear(&mut self, mem: &mut dyn GuestMemory, what: u32) {
         self.clears += 1;
+        // Depth (bit 0) and stencil (bit 1): fill the zeta surface with the clear value.
+        if what & 3 != 0 && self.zeta_pitch != 0 {
+            let (width, height) = self.size();
+            let (x0, x1) = (self.clear_rect_h & 0xFFFF, (self.clear_rect_h >> 16).min(width.max(1) - 1));
+            let (y0, y1) = (self.clear_rect_v & 0xFFFF, (self.clear_rect_v >> 16).min(height.max(1) - 1));
+            let (bytes, value) = if self.zeta_is_16_bit() { (2, self.zstencil_clear >> 16) } else { (4, self.zstencil_clear) };
+            let pixel = value.to_le_bytes();
+            let mut row = Vec::new();
+            for _ in x0..=x1 {
+                row.extend_from_slice(&pixel[..bytes]);
+            }
+            for y in y0..=y1 {
+                mem.write(RAM_WINDOW.wrapping_add(self.zeta_offset).wrapping_add(y * self.zeta_pitch + x0 * bytes as u32), &row);
+            }
+        }
         if what & 0xF0 == 0 || self.pitch == 0 {
             return;
         }
