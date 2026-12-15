@@ -41,6 +41,9 @@ pub enum ThreadEvent {
     Start(ThreadSpec),
     Suspend(ThreadId),
     Resume(ThreadId),
+    /// A deferred procedure call is due: run `routine(dpc, context, 0, 0)`
+    /// on a game-side thread at DISPATCH level.
+    Dpc { routine: u32, dpc: u32, context: u32 },
 }
 
 /// What we remember about each thread.

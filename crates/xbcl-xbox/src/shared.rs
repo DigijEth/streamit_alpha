@@ -16,7 +16,7 @@
 //! own condition. Wasteful in theory, fine for a game's handful of threads.
 
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::kernel::{Kernel, Outcome, STATUS_SUCCESS, STATUS_TIMEOUT};
 use crate::memory::GuestMemory;
@@ -75,7 +75,16 @@ impl<M: GuestMemory + Send> SharedKernel<M> {
                 return Outcome::Return(status);
             }
             guard = match deadline {
-                None => self.changed.wait(guard).unwrap_or_else(|e| e.into_inner()),
+                None => {
+                    // Timers expire by the clock, not by a call, so a waiter on one
+                    // has to look again every so often.
+                    let timer = matches!(target, WaitTarget::Dispatcher(a) if guard.kernel.is_timer_at(a));
+                    if timer {
+                        self.changed.wait_timeout(guard, Duration::from_millis(2)).unwrap_or_else(|e| e.into_inner()).0
+                    } else {
+                        self.changed.wait(guard).unwrap_or_else(|e| e.into_inner())
+                    }
+                }
                 Some(end) => {
                     let now = Instant::now();
                     if now >= end {
@@ -83,7 +92,11 @@ impl<M: GuestMemory + Send> SharedKernel<M> {
                         // any other wait that does is a timeout.
                         return Outcome::Return(if target == WaitTarget::Sleep { STATUS_SUCCESS } else { STATUS_TIMEOUT });
                     }
-                    self.changed.wait_timeout(guard, end - now).unwrap_or_else(|e| e.into_inner()).0
+                    let mut slice = end - now;
+                    if matches!(target, WaitTarget::Dispatcher(a) if guard.kernel.is_timer_at(a)) {
+                        slice = slice.min(Duration::from_millis(2));
+                    }
+                    self.changed.wait_timeout(guard, slice).unwrap_or_else(|e| e.into_inner()).0
                 }
             };
         }
@@ -269,6 +282,55 @@ mod tests {
         assert_eq!(k.call(1, ord("NtResumeThread"), &[handle, BASE + 8]), Outcome::Return(0));
         assert_eq!(k.with(|_, m| m.read_u32(BASE + 8)), Some(1), "it was suspended once");
         assert_eq!(k.take_thread_events().len(), 1, "and now it runs");
+    }
+
+    #[test]
+    fn ke_events_signal_wake_and_auto_reset() {
+        let k = shared();
+        let ev = 0x2000;
+        k.call(1, ord("KeInitializeEvent"), &[ev, 1, 0]); // synchronization, unsignaled
+        let t = timeout_ms(&k, 0x2100, 20);
+        assert_eq!(k.call(1, ord("KeWaitForSingleObject"), &[ev, 0, 0, 0, t]), Outcome::Return(crate::kernel::STATUS_TIMEOUT));
+        assert_eq!(k.call(1, ord("KeSetEvent"), &[ev, 0, 0]), Outcome::Return(0), "it was not signaled before");
+        assert_eq!(k.call(1, ord("KeWaitForSingleObject"), &[ev, 0, 0, 0, 0]), Outcome::Return(0));
+        assert_eq!(k.call(1, ord("KeWaitForSingleObject"), &[ev, 0, 0, 0, t]), Outcome::Return(crate::kernel::STATUS_TIMEOUT), "auto-reset: used up");
+    }
+
+    #[test]
+    fn a_timer_fires_signals_and_queues_its_dpc() {
+        let k = shared();
+        let (timer, dpc) = (0x2000, 0x2200);
+        k.call(1, ord("KeInitializeTimerEx"), &[timer, 0]);
+        k.call(1, ord("KeInitializeDpc"), &[dpc, 0x40_1000, 0x77]);
+        let due: i64 = -(20 * 10_000); // 20 ms from now
+        assert_eq!(k.call(1, ord("KeSetTimer"), &[timer, due as u32, (due >> 32) as u32, dpc]), Outcome::Return(0));
+        let started = Instant::now();
+        assert_eq!(k.call(1, ord("KeWaitForSingleObject"), &[timer, 0, 0, 0, 0]), Outcome::Return(0));
+        assert!(started.elapsed() >= Duration::from_millis(15));
+        let events = k.take_thread_events();
+        assert_eq!(events, vec![ThreadEvent::Dpc { routine: 0x40_1000, dpc, context: 0x77 }]);
+    }
+
+    #[test]
+    fn a_cancelled_timer_never_fires() {
+        let k = shared();
+        let timer = 0x2000;
+        k.call(1, ord("KeInitializeTimerEx"), &[timer, 0]);
+        let due: i64 = -(10 * 10_000);
+        k.call(1, ord("KeSetTimer"), &[timer, due as u32, (due >> 32) as u32, 0]);
+        assert_eq!(k.call(1, ord("KeCancelTimer"), &[timer]), Outcome::Return(1));
+        std::thread::sleep(Duration::from_millis(20));
+        let t = timeout_ms(&k, 0x2100, 10);
+        assert_eq!(k.call(1, ord("KeWaitForSingleObject"), &[timer, 0, 0, 0, t]), Outcome::Return(crate::kernel::STATUS_TIMEOUT));
+    }
+
+    #[test]
+    fn irql_raises_and_restores() {
+        let k = shared();
+        assert_eq!(k.call(1, ord("KfRaiseIrql"), &[2]), Outcome::Return(0));
+        assert_eq!(k.call(1, ord("KfRaiseIrql"), &[28]), Outcome::Return(2));
+        assert_eq!(k.call(1, ord("KfLowerIrql"), &[0]), Outcome::Return(0));
+        assert_eq!(k.call(1, ord("KfRaiseIrql"), &[0]), Outcome::Return(0));
     }
 
     #[test]

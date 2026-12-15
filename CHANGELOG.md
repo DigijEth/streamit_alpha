@@ -94,6 +94,22 @@ This repository builds two apps, and each entry says which one it affects:
   named `.appx` that isn't a zip is not recognised. Checked against real
   homebrew for each console (original Xbox, 360, Xbox One); the package contents are listed by `xbcl inspect`; running one is
   still to come.
+- **Server:** `xbcl-xbox` gains the `Ke*` dispatcher objects and the hardware
+  corner of the kernel. Events, timers and DPCs that live in the game's own
+  memory (`KeInitializeEvent`, `KeSetEvent`, `KeWaitForSingleObject`,
+  `KeInitializeTimerEx`, `KeSetTimer`, `KeCancelTimer`, `KeInitializeDpc`,
+  `KeInsertQueueDpc`); timers expire against the clock and queue their DPC for
+  the runner. Interrupt levels (`KfRaiseIrql`, `KfLowerIrql`,
+  `KeRaiseIrqlToDpcLevel`), `KeStallExecutionProcessor`, `RtlNtStatusToDosError`,
+  and the hardware calls (`Av*` including `AvSetDisplayMode`, which records the
+  game's frame buffer for the graphics side, `Hal*`, `Mm*` physical-memory
+  helpers, `Ob*`, interrupt connect). There is no hardware underneath, so
+  most of these answer "fine" and remember what was asked; physical address =
+  guest address and the interrupt vector numbers are assumed. 80 kernel
+  functions in all, 59 tests (also as 32-bit programs). XBCL now implements
+  80 of the homebrew program's 95 kernel imports; what's left is mostly data
+  exports (`KeTickCount` and friends, which the loader will provide), file
+  control calls, `XeLoadSection` and exception unwinding.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

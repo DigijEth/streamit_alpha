@@ -22,7 +22,9 @@
 //! The runner that loads a game and calls into this is not written yet.
 
 pub mod exports;
+pub mod dispatch;
 pub mod files;
+pub mod hardware;
 pub mod heap;
 pub mod kernel;
 pub mod memory;

@@ -54,6 +54,8 @@ pub enum WaitTarget {
     Sleep,
     /// To own this critical section.
     CriticalSection(u32),
+    /// A `KEVENT`/`KTIMER` in guest memory (the `Ke*` family).
+    Dispatcher(u32),
 }
 
 /// A wait the kernel couldn't finish on the spot.
@@ -75,7 +77,7 @@ impl Kernel {
     /// Reads a `PLARGE_INTEGER Timeout`: null is forever; zero is "don't
     /// wait"; negative is *relative* (the usual case) in 100 ns units;
     /// positive is an absolute system time.
-    fn read_timeout(&self, mem: &dyn GuestMemory, ptr: u32) -> Result<Timeout, u32> {
+    pub(crate) fn read_timeout(&self, mem: &dyn GuestMemory, ptr: u32) -> Result<Timeout, u32> {
         if ptr == 0 {
             return Ok(Timeout::Infinite);
         }
@@ -115,6 +117,7 @@ impl Kernel {
     /// Can this wait finish now? If so, finishes it (consuming auto-reset
     /// events, taking the critical section) and says with what status.
     pub fn poll_wait(&mut self, mem: &mut dyn GuestMemory, target: &WaitTarget) -> WaitPoll {
+        self.expire_timers(mem);
         match target {
             WaitTarget::Sleep => WaitPoll::Pending,
             WaitTarget::Handles { handles, wait_all } => {
@@ -136,6 +139,11 @@ impl Kernel {
                 }
                 WaitPoll::Pending
             }
+            WaitTarget::Dispatcher(addr) => match self.dispatcher_try_acquire(mem, *addr) {
+                Some(true) => WaitPoll::Ready(STATUS_SUCCESS),
+                Some(false) => WaitPoll::Pending,
+                None => WaitPoll::Ready(STATUS_INVALID_PARAMETER),
+            },
             WaitTarget::CriticalSection(addr) => {
                 let me = self.current_thread;
                 match mem.read_u32(addr.wrapping_add(CS_OWNING_THREAD)) {
@@ -152,7 +160,7 @@ impl Kernel {
     }
 
     /// Turns a first poll into the right [`Outcome`].
-    fn begin_wait(&mut self, mem: &mut dyn GuestMemory, target: WaitTarget, timeout: Timeout) -> Outcome {
+    pub(crate) fn begin_wait(&mut self, mem: &mut dyn GuestMemory, target: WaitTarget, timeout: Timeout) -> Outcome {
         let sleeping = target == WaitTarget::Sleep;
         match self.poll_wait(mem, &target) {
             WaitPoll::Ready(status) => Outcome::Return(status),

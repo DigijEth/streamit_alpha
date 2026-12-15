@@ -48,20 +48,55 @@ pub const PERF_FREQUENCY: u64 = 733_333_333;
 
 /// The kernel functions implemented so far, by name.
 pub const IMPLEMENTED: &[&str] = &[
+    "AvGetSavedDataAddress",
+    "AvSendTVEncoderOption",
+    "AvSetDisplayMode",
+    "AvSetSavedDataAddress",
     "DbgPrint",
     "ExAllocatePool",
     "ExAllocatePoolWithTag",
     "ExFreePool",
+    "ExQueryNonVolatileSetting",
     "ExQueryPoolBlockSize",
+    "HalGetInterruptVector",
+    "HalInitiateShutdown",
+    "HalReadWritePCISpace",
+    "HalRegisterShutdownNotification",
     "HalReturnToFirmware",
     "IoCreateSymbolicLink",
+    "KeBugCheck",
+    "KeCancelTimer",
+    "KeConnectInterrupt",
     "KeDelayExecutionThread",
+    "KeDisconnectInterrupt",
+    "KeInitializeDpc",
+    "KeInitializeEvent",
+    "KeInitializeInterrupt",
+    "KeInitializeTimerEx",
+    "KeInsertQueueDpc",
     "KeQueryInterruptTime",
     "KeQueryPerformanceCounter",
     "KeQueryPerformanceFrequency",
     "KeQuerySystemTime",
+    "KeRaiseIrqlToDpcLevel",
+    "KeRemoveQueueDpc",
+    "KeRestoreFloatingPointState",
+    "KeSaveFloatingPointState",
+    "KeSetBasePriorityThread",
+    "KeSetEvent",
+    "KeSetTimer",
+    "KeStallExecutionProcessor",
+    "KeWaitForSingleObject",
+    "KfLowerIrql",
+    "KfRaiseIrql",
     "MmAllocateContiguousMemory",
+    "MmAllocateContiguousMemoryEx",
     "MmFreeContiguousMemory",
+    "MmGetPhysicalAddress",
+    "MmLockUnlockBufferPages",
+    "MmLockUnlockPhysicalPage",
+    "MmPersistContiguousMemory",
+    "MmQueryAllocationSize",
     "NtAllocateVirtualMemory",
     "NtClearEvent",
     "NtClose",
@@ -85,6 +120,8 @@ pub const IMPLEMENTED: &[&str] = &[
     "NtWaitForSingleObjectEx",
     "NtWriteFile",
     "NtYieldExecution",
+    "ObReferenceObjectByHandle",
+    "ObfDereferenceObject",
     "PsCreateSystemThreadEx",
     "PsTerminateSystemThread",
     "RtlAnsiStringToUnicodeString",
@@ -96,6 +133,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "RtlInitAnsiString",
     "RtlInitializeCriticalSection",
     "RtlLeaveCriticalSection",
+    "RtlNtStatusToDosError",
     "RtlTryEnterCriticalSection",
     "RtlUnicodeStringToAnsiString",
 ];
@@ -188,6 +226,10 @@ pub struct Kernel {
     /// Which game thread is making the current call (set by the runner).
     pub current_thread: u32,
     pub(crate) next_thread_id: u32,
+    pub(crate) irql: u32,
+    /// The display mode the game set, once it has.
+    pub display: Option<crate::hardware::DisplayMode>,
+    pub(crate) timers: std::collections::HashMap<u32, crate::dispatch::ArmedTimer>,
     pub(crate) threads: std::collections::HashMap<u32, crate::threads::ThreadState>,
     pub(crate) thread_events: Vec<crate::threads::ThreadEvent>,
     clock: Clock,
@@ -205,6 +247,9 @@ impl Kernel {
             debug_output: Vec::new(),
             current_thread: 1,
             next_thread_id: 2, // 1 is the main thread
+            irql: 0,
+            display: None,
+            timers: std::collections::HashMap::new(),
             threads: std::collections::HashMap::new(),
             thread_events: Vec::new(),
             clock: Clock { start: Instant::now(), fixed: None, fixed_wall: None },
@@ -225,6 +270,11 @@ impl Kernel {
     /// The NT system time: 100 ns ticks since 1601, which is 369 years before
     /// the Unix epoch everything else counts from. Gotcha worth the comment:
     /// 11644473600 seconds is that gap.
+    /// 100 ns ticks since the box "booted".
+    pub(crate) fn interrupt_time(&self) -> u64 {
+        (self.clock.elapsed().as_nanos() / 100) as u64
+    }
+
     pub(crate) fn system_time(&self) -> u64 {
         const UNIX_TO_NT_100NS: u64 = 11_644_473_600 * 10_000_000;
         self.clock.fixed_wall.unwrap_or_else(|| {
@@ -239,6 +289,7 @@ impl Kernel {
         if matches!(export.abi, Abi::Data) || !IMPLEMENTED.contains(&export.name) {
             return Outcome::Unimplemented(export.name);
         }
+        self.expire_timers(mem);
         let a = |i: usize| args.get(i).copied().unwrap_or(0);
         match export.name {
             "ExAllocatePool" => Outcome::Return(self.pool.alloc(a(0), 16).unwrap_or(0)),
@@ -318,6 +369,36 @@ impl Kernel {
             "RtlEnterCriticalSection" => self.rtl_enter_critical_section(mem, a(0)),
             "RtlTryEnterCriticalSection" => self.rtl_try_enter_critical_section(mem, a(0)),
             "RtlLeaveCriticalSection" => self.rtl_leave_critical_section(mem, a(0)),
+            "AvSetDisplayMode" => self.av_set_display_mode(a(2), a(3), a(4), a(5)),
+            "AvGetSavedDataAddress" => Outcome::Return(0),
+            "AvSetSavedDataAddress" | "AvSendTVEncoderOption" | "HalInitiateShutdown" | "HalReadWritePCISpace" | "HalRegisterShutdownNotification" => Outcome::Return(0),
+            "HalGetInterruptVector" => self.hal_get_interrupt_vector(mem, a(0), a(1)),
+            "KeInitializeInterrupt" | "KeDisconnectInterrupt" => Outcome::Return(0),
+            "KeConnectInterrupt" => Outcome::Return(1), // nothing fires interrupts yet, but "connected" is the truthful answer
+            "KeInsertQueueDpc" => self.ke_insert_queue_dpc(mem, a(0)),
+            "KeRemoveQueueDpc" => Outcome::Return(0),
+            "KeBugCheck" => self.ke_bug_check(),
+            "ExQueryNonVolatileSetting" => self.ex_query_nonvolatile_setting(),
+            "MmAllocateContiguousMemoryEx" => self.mm_allocate_contiguous_ex(a(0), a(3)),
+            "MmGetPhysicalAddress" => Outcome::Return(a(0)), // assumed: physical == guest address
+            "MmLockUnlockBufferPages" | "MmLockUnlockPhysicalPage" | "MmPersistContiguousMemory" => Outcome::Return(0),
+            "MmQueryAllocationSize" => Outcome::Return(self.contiguous.size_of(a(0)).unwrap_or(0)),
+            "ObReferenceObjectByHandle" => self.ob_reference_by_handle(mem, a(0), a(2)),
+            "ObfDereferenceObject" => Outcome::Return(0),
+            "KeInitializeEvent" => self.ke_initialize_event(mem, a(0), a(1), a(2)),
+            "KeSetEvent" => self.ke_set_event(mem, a(0)),
+            "KeWaitForSingleObject" => self.ke_wait_single(mem, a(0), a(4)),
+            "KeInitializeDpc" => self.ke_initialize_dpc(mem, a(0), a(1), a(2)),
+            "KeInitializeTimerEx" => self.ke_initialize_timer(mem, a(0), a(1)),
+            "KeSetTimer" => self.ke_set_timer(mem, a(0), (u64::from(a(2)) << 32 | u64::from(a(1))) as i64, a(3)),
+            "KeCancelTimer" => self.ke_cancel_timer(a(0)),
+            "KeRaiseIrqlToDpcLevel" => self.kf_raise_irql(2),
+            "KfRaiseIrql" => self.kf_raise_irql(a(0)),
+            "KfLowerIrql" => self.kf_lower_irql(a(0)),
+            "KeSaveFloatingPointState" | "KeRestoreFloatingPointState" => self.ke_float_state(),
+            "KeSetBasePriorityThread" => self.ke_set_base_priority(),
+            "KeStallExecutionProcessor" => self.ke_stall(a(0)),
+            "RtlNtStatusToDosError" => self.rtl_nt_status_to_dos_error(a(0)),
             "HalReturnToFirmware" => Outcome::Halt(match a(0) {
                 0 => HaltReason::Halt,
                 1 => HaltReason::Reboot,
@@ -427,8 +508,8 @@ mod tests {
         let (mut kernel, mut mem) = setup();
         assert_eq!(kernel.call(&mut mem, 9999, &[]), Outcome::UnknownOrdinal(9999));
         assert_eq!(kernel.call(&mut mem, ord("ExEventObjectType"), &[]), Outcome::Unimplemented("ExEventObjectType"));
-        assert_eq!(kernel.call(&mut mem, ord("AvGetSavedDataAddress"), &[]), Outcome::Unimplemented("AvGetSavedDataAddress"));
-        assert!(!is_implemented(ord("AvGetSavedDataAddress")));
+        assert_eq!(kernel.call(&mut mem, ord("XeLoadSection"), &[]), Outcome::Unimplemented("XeLoadSection"));
+        assert!(!is_implemented(ord("XeLoadSection")));
     }
 
     #[test]
