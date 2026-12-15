@@ -102,6 +102,8 @@ impl Kernel {
         match self.handles.get(handle).ok()? {
             Object::Event { signaled, .. } => Some(*signaled),
             Object::Thread { id } => Some(self.threads.get(id).is_some_and(|t| t.exited)),
+            Object::Semaphore { count, .. } => Some(*count > 0),
+            Object::Mutant { owner, .. } => Some(*owner == 0 || *owner == self.current_thread),
             _ => None,
         }
     }
@@ -109,6 +111,15 @@ impl Kernel {
     /// A satisfied wait releases its object: an auto-reset (synchronization)
     /// event goes back to unsignaled, so exactly one waiter gets through.
     fn consume(&mut self, handle: u32) {
+        let me = self.current_thread;
+        match self.handles.get_mut(handle) {
+            Ok(Object::Semaphore { count, .. }) => *count -= 1,
+            Ok(Object::Mutant { owner, depth }) => {
+                *owner = me;
+                *depth += 1;
+            }
+            _ => {}
+        }
         if let Ok(Object::Event { signaled, synchronization: true }) = self.handles.get_mut(handle) {
             *signaled = false;
         }

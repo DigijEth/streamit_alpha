@@ -105,6 +105,10 @@ pub(crate) fn read_ansi_string_bytes(mem: &dyn GuestMemory, ptr: u32) -> Option<
 
 /// The same, as text. Paths are ASCII in practice; lossy keeps a stray byte
 /// from being fatal.
+pub(crate) fn read_ansi_string_pub(mem: &dyn GuestMemory, ptr: u32) -> Option<String> {
+    read_ansi_string(mem, ptr)
+}
+
 fn read_ansi_string(mem: &dyn GuestMemory, ptr: u32) -> Option<String> {
     read_ansi_string_bytes(mem, ptr).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
@@ -143,6 +147,10 @@ fn is_drive_path(path: &str) -> bool {
 
 /// Fills in an `IO_STATUS_BLOCK` (status, then how many bytes / what
 /// happened). A null pointer is allowed: some callers don't care.
+pub(crate) fn write_iosb_pub(mem: &mut dyn GuestMemory, iosb: u32, status: u32, information: u32) {
+    write_iosb(mem, iosb, status, information)
+}
+
 fn write_iosb(mem: &mut dyn GuestMemory, iosb: u32, status: u32, information: u32) {
     if iosb != 0 {
         let _ = mem.write_u32(iosb, status);

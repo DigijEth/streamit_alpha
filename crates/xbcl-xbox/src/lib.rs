@@ -22,6 +22,7 @@
 //! The runner that loads a game and calls into this is not written yet.
 
 pub mod exports;
+pub mod crypto;
 pub mod dispatch;
 pub mod files;
 pub mod hardware;
@@ -33,6 +34,8 @@ pub mod namespace;
 pub mod nv2a;
 pub mod peripherals;
 pub mod ports;
+pub mod sync;
+pub mod system;
 pub mod rtl;
 pub mod shared;
 pub mod threads;

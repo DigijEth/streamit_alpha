@@ -89,6 +89,8 @@ struct Runtime {
     tls_template: Option<(u32, u32, u32)>,
     /// The graphics chip's register file.
     gpu: Mutex<xbcl_xbox::nv2a::Nv2a>,
+    /// Address of the program's TLS index variable (from its TLS directory), if it has one.
+    tls_index_addr: u32,
     ports: Mutex<xbcl_xbox::ports::Ports>,
     peripherals: Mutex<xbcl_xbox::peripherals::Peripherals>,
     /// The address of the instruction that most recently touched the GPU (to find polling loops).
@@ -515,6 +517,10 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     let mut kernel = Kernel::new(pool, contiguous);
     kernel.set_virtual_range(virtual_range.0, virtual_range.1);
     let overlay = std::env::temp_dir().join("xbcl").join(format!("{:08x}", xbe.title_id));
+    // Extra drives named on the command line (`--mount C=folder`): a game folder as another
+    // drive, read-only with writes going to the overlay. Used to run the dashboard from the
+    // folder that holds its files as C:.
+    let extra_mounts: Vec<(char, PathBuf)> = std::env::var("XBCL_MOUNTS").unwrap_or_default().split(';').filter_map(|m| m.split_once('=')).filter_map(|(l, p)| Some((l.chars().next()?.to_ascii_uppercase(), PathBuf::from(p)))).collect();
     // The overlay folders have to exist: an empty E: drive must still have a root to open.
     for sub in ["d", "e", "c", "x", "y", "z"] {
         let _ = std::fs::create_dir_all(overlay.join(sub));
@@ -523,6 +529,9 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     kernel.vfs.mount('E', None, overlay.join("e"));
     for drive in ['C', 'X', 'Y', 'Z'] {
         kernel.vfs.mount(drive, None, overlay.join(drive.to_ascii_lowercase().to_string()));
+    }
+    for (letter, folder) in &extra_mounts {
+        kernel.vfs.mount(*letter, Some(folder.clone()), overlay.join(letter.to_ascii_lowercase().to_string()));
     }
 
     // 4. Wire the imports: a stub per function, a zeroed block per data export.
@@ -540,6 +549,30 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 // divides by this number, so zero is not an option.
                 if e.name == "HalDiskCachePartitionCount" {
                     xbcl_xbox::GuestMemory::write_u32(&mut mem, block, 3);
+                }
+                // The rest of the data the kernel exports. Values are those of an ordinary retail
+                // console with the dashboard installed; a few are made up (marked).
+                let ansi = |mem: &mut HostMemory, text: &str| {
+                    xbcl_xbox::GuestMemory::write(mem, block + 16, text.as_bytes());
+                    xbcl_xbox::GuestMemory::write_u16(mem, block, text.len() as u16);
+                    xbcl_xbox::GuestMemory::write_u16(mem, block + 2, text.len() as u16 + 1);
+                    xbcl_xbox::GuestMemory::write_u32(mem, block + 4, block + 16);
+                };
+                match e.name {
+                    "XboxKrnlVersion" => {
+                        for (i, v) in [1u16, 0, 5960, 1].iter().enumerate() {
+                            xbcl_xbox::GuestMemory::write_u16(&mut mem, block + 2 * i as u32, *v);
+                        }
+                    }
+                    // flags, GPU revision (A2), MCP revision (D4)
+                    "XboxHardwareInfo" => {
+                        xbcl_xbox::GuestMemory::write_u32(&mut mem, block, 0x20);
+                        xbcl_xbox::GuestMemory::write(&mut mem, block + 4, &[0xA2, 0xD4, 0, 0]);
+                    }
+                    "XeImageFileName" => ansi(&mut mem, "\\Device\\Harddisk0\\Partition2\\xboxdash.xbe"),
+                    "HalDiskModelNumber" => ansi(&mut mem, "XBCL VIRTUAL DISK"),
+                    "HalDiskSerialNumber" => ansi(&mut mem, "XBCL0000000000000001"),
+                    _ => {}
                 }
                 block
             }
@@ -637,6 +670,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         next_dpc_id: AtomicU32::new(0x1000),
         tls_template,
         gpu: Mutex::new(xbcl_xbox::nv2a::Nv2a::new()),
+        tls_index_addr: if xbe.tls_addr != 0 { xbcl_xbox::GuestMemory::read_u32(&mem, xbe.tls_addr + 8).unwrap_or(0) } else { 0 },
         ports: Mutex::new(xbcl_xbox::ports::Ports::new()),
         peripherals: Mutex::new({
             let mut hw = xbcl_xbox::peripherals::Peripherals::new();
@@ -1081,7 +1115,8 @@ unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
             at += 4;
         }
     }
-    let stack_extra = format!("  return addresses (RVA) found on the stack: {chain:#x?}\n  thread stack: base {stack_base:#x}, committed down to {stack_limit:#x}, reserved down to {stack_dealloc:#x}");
+    let tls_index = xbcl_xbox::GuestMemory::read_u32(&mem, rt().tls_index_addr);
+    let stack_extra = format!("  tls index variable at {:#x} = {:x?}\n  return addresses (RVA) found on the stack: {chain:#x?}\n  thread stack: base {stack_base:#x}, committed down to {stack_limit:#x}, reserved down to {stack_dealloc:#x}", rt().tls_index_addr, tls_index);
     let stack: Vec<String> = (0..12).map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4)).map_or("?".into(), |v| format!("{v:#x}"))).collect();
     let bytes = if have { code.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ") } else { "?".into() };
     rt().stop(Stop::Crashed(format!(
@@ -1229,10 +1264,13 @@ fn create_thread_block(requested_tls: u32) -> Result<View, String> {
     // disc and nothing in the kernel rewrites it, so the entry it reads is the
     // one 20 bytes *before* the table pointer. Put the TLS pointer there, and
     // at index 0 as well for programs that use a plain zero index.
-    let tls_table = block + 0x820;
+    let tls_table = block + 0xC00;
     mem.write_u32(thread_object + 0x28, tls);
-    mem.write_u32(tls_table, tls);
-    mem.write_u32(tls_table - 20, tls);
+    // Programs differ in the TLS index they carry (0xFFFFFFFB in one, other values in others), so
+    // every slot around the table pointer holds the pointer: whichever index is read finds it.
+    for slot in 0..256u32 {
+        mem.write_u32(tls_table - 0x400 + 4 * slot, tls);
+    }
     mem.write_u32(block + 0x28, thread_object);
     Ok([tls_table, 0, block + 0x28, 0, thread_object, 0])
 }

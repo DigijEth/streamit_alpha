@@ -111,6 +111,11 @@ impl Namespace {
     }
 
     /// Adds or replaces a link.
+    /// Removes a link; whether it existed.
+    pub fn remove_link(&mut self, name: &str) -> bool {
+        self.links.remove(&name.to_ascii_lowercase()).is_some()
+    }
+
     pub fn create_link(&mut self, name: &str, target: &str) {
         self.links.insert(name.to_ascii_lowercase(), target.to_string());
     }

@@ -22,6 +22,11 @@ fn main() {
     if let Some(script) = args.iter().position(|a| a == "--press").and_then(|i| args.get(i + 1)) {
         std::env::set_var("XBCL_PRESS", script);
     }
+    // `--mount C=folder` (repeatable) shows a folder on this PC as that drive.
+    let mounts: Vec<String> = args.windows(2).filter(|w| w[0] == "--mount").map(|w| w[1].clone()).collect();
+    if !mounts.is_empty() {
+        std::env::set_var("XBCL_MOUNTS", mounts.join(";"));
+    }
     let dump = args.iter().position(|a| a == "--dump-frame").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     match xbcl_runner::run_xbe(std::path::Path::new(path), seconds, dump.as_deref()) {
         Ok(report) => print!("{report}"),
