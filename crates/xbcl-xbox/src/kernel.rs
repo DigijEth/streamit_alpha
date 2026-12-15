@@ -23,6 +23,7 @@ use crate::memory::GuestMemory;
 use crate::namespace::Namespace;
 
 pub const STATUS_SUCCESS: u32 = 0x0000_0000;
+pub const STATUS_TIMEOUT: u32 = 0x0000_0102;
 pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
 pub const STATUS_NO_MEMORY: u32 = 0xC000_0017;
@@ -54,6 +55,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "ExQueryPoolBlockSize",
     "HalReturnToFirmware",
     "IoCreateSymbolicLink",
+    "KeDelayExecutionThread",
     "KeQueryInterruptTime",
     "KeQueryPerformanceCounter",
     "KeQueryPerformanceFrequency",
@@ -74,15 +76,27 @@ pub const IMPLEMENTED: &[&str] = &[
     "NtQuerySymbolicLinkObject",
     "NtQueryVirtualMemory",
     "NtReadFile",
+    "NtResumeThread",
     "NtSetEvent",
     "NtSetInformationFile",
+    "NtSuspendThread",
+    "NtWaitForMultipleObjectsEx",
+    "NtWaitForSingleObject",
+    "NtWaitForSingleObjectEx",
     "NtWriteFile",
+    "NtYieldExecution",
+    "PsCreateSystemThreadEx",
+    "PsTerminateSystemThread",
     "RtlAnsiStringToUnicodeString",
     "RtlCompareMemoryUlong",
+    "RtlEnterCriticalSection",
     "RtlEqualString",
     "RtlFreeAnsiString",
     "RtlFreeUnicodeString",
     "RtlInitAnsiString",
+    "RtlInitializeCriticalSection",
+    "RtlLeaveCriticalSection",
+    "RtlTryEnterCriticalSection",
     "RtlUnicodeStringToAnsiString",
 ];
 
@@ -109,6 +123,11 @@ pub enum Outcome {
     Return(u32),
     /// A 64-bit result for EDX:EAX.
     Return64(u64),
+    /// The calling thread can't continue yet; see [`crate::waits`]. The
+    /// runner (or `SharedKernel`) blocks it, then finishes the call.
+    Wait(crate::waits::WaitSpec),
+    /// The calling thread ended itself (`PsTerminateSystemThread`).
+    ThreadExit(u32),
     /// The game asked to stop or restart the machine.
     Halt(HaltReason),
     /// A function we have not written yet, named.
@@ -128,6 +147,8 @@ pub enum Object {
     File(crate::files::OpenFile),
     /// A symbolic link the game opened, remembered by what it points at.
     SymbolicLink { target: String },
+    /// A thread, by the id the kernel gave it; see [`crate::threads`].
+    Thread { id: u32 },
 }
 
 /// Time source; tests can pin it.
@@ -164,6 +185,11 @@ pub struct Kernel {
     /// Text the game sent to `DbgPrint` (the format string only; variable
     /// arguments are not formatted).
     pub debug_output: Vec<String>,
+    /// Which game thread is making the current call (set by the runner).
+    pub current_thread: u32,
+    pub(crate) next_thread_id: u32,
+    pub(crate) threads: std::collections::HashMap<u32, crate::threads::ThreadState>,
+    pub(crate) thread_events: Vec<crate::threads::ThreadEvent>,
     clock: Clock,
 }
 
@@ -177,6 +203,10 @@ impl Kernel {
             namespace: Namespace::new(),
             virtual_memory: GuestHeap::new(0, 0),
             debug_output: Vec::new(),
+            current_thread: 1,
+            next_thread_id: 2, // 1 is the main thread
+            threads: std::collections::HashMap::new(),
+            thread_events: Vec::new(),
             clock: Clock { start: Instant::now(), fixed: None, fixed_wall: None },
         }
     }
@@ -195,7 +225,7 @@ impl Kernel {
     /// The NT system time: 100 ns ticks since 1601, which is 369 years before
     /// the Unix epoch everything else counts from. Gotcha worth the comment:
     /// 11644473600 seconds is that gap.
-    fn system_time(&self) -> u64 {
+    pub(crate) fn system_time(&self) -> u64 {
         const UNIX_TO_NT_100NS: u64 = 11_644_473_600 * 10_000_000;
         self.clock.fixed_wall.unwrap_or_else(|| {
             let since_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -274,6 +304,20 @@ impl Kernel {
                 Ok(_) => STATUS_SUCCESS,
                 Err(_) => STATUS_INVALID_HANDLE,
             }),
+            // Threads, waits and critical sections: see threads.rs and waits.rs.
+            "NtWaitForSingleObject" => self.nt_wait_single(mem, a(0), a(2)),
+            "NtWaitForSingleObjectEx" => self.nt_wait_single(mem, a(0), a(3)),
+            "NtWaitForMultipleObjectsEx" => self.nt_wait_multiple(mem, a(0), a(1), a(2), a(5)),
+            "KeDelayExecutionThread" => self.ke_delay_execution(mem, a(2)),
+            "NtYieldExecution" => Outcome::Return(0),
+            "PsCreateSystemThreadEx" => Outcome::Return(self.ps_create_system_thread(mem, a(0), a(4), a(5), a(6), a(7), a(9))),
+            "PsTerminateSystemThread" => self.ps_terminate_system_thread(a(0)),
+            "NtSuspendThread" => Outcome::Return(self.nt_suspend_resume(mem, a(0), a(1), false)),
+            "NtResumeThread" => Outcome::Return(self.nt_suspend_resume(mem, a(0), a(1), true)),
+            "RtlInitializeCriticalSection" => self.rtl_initialize_critical_section(mem, a(0)),
+            "RtlEnterCriticalSection" => self.rtl_enter_critical_section(mem, a(0)),
+            "RtlTryEnterCriticalSection" => self.rtl_try_enter_critical_section(mem, a(0)),
+            "RtlLeaveCriticalSection" => self.rtl_leave_critical_section(mem, a(0)),
             "HalReturnToFirmware" => Outcome::Halt(match a(0) {
                 0 => HaltReason::Halt,
                 1 => HaltReason::Reboot,

@@ -14,6 +14,8 @@
 //! - [`files`]: the file and symbolic-link functions of the kernel.
 //! - [`vm`]: virtual memory (`NtAllocateVirtualMemory` and friends).
 //! - [`rtl`]: the string and memory helpers (`Rtl*`).
+//! - [`threads`], [`waits`], [`shared`]: threads, waiting, critical sections, and
+//!   the thread-safe wrapper that does the real blocking.
 //! - [`kernel`]: the kernel functions themselves, added a few at a time; the
 //!   rest are reported by name when a game calls them.
 //!
@@ -26,7 +28,10 @@ pub mod kernel;
 pub mod memory;
 pub mod namespace;
 pub mod rtl;
+pub mod shared;
+pub mod threads;
 pub mod vm;
+pub mod waits;
 
 pub use kernel::{Kernel, Outcome};
 pub use memory::{FlatMemory, GuestMemory};

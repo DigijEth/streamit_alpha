@@ -74,6 +74,20 @@ This repository builds two apps, and each entry says which one it affects:
   their free functions). 36 kernel functions in all, 44 tests (also run as
   32-bit programs). XBCL now implements 32 of the real homebrew program's 95
   kernel imports. Page protection and real reserve/commit are not modelled.
+- **Server:** `xbcl-xbox` gains threads, waiting and critical sections.
+  `NtWaitForSingleObject(Ex)`, `NtWaitForMultipleObjectsEx` (any/all, up to 64
+  objects), `KeDelayExecutionThread`, `NtYieldExecution`,
+  `PsCreateSystemThreadEx`, `PsTerminateSystemThread`, `NtSuspendThread`,
+  `NtResumeThread` and the four `Rtl*CriticalSection` functions (kept in the
+  game's own memory, recursive, with a stray Leave ignored). The kernel itself
+  never blocks: a call that can't finish returns a wait request, and the new
+  `SharedKernel` wrapper parks the real host thread until it can, or until the
+  timeout runs out. Thread creation queues events for the runner to start real
+  threads from. 49 kernel functions in all, 55 tests (also as 32-bit
+  programs), including real multi-threaded ones. XBCL now implements 43 of the
+  homebrew program's 95 kernel imports. The critical-section header layout and
+  thread ids are assumed, not yet checked against a real game; `Ke*` events,
+  timers and DPCs are still to come.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS
