@@ -65,5 +65,10 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     trust::upgrade_saved_server_to_https();
 
+    // Channels: look for the launcher apps (PlayStation Plus) once at
+    // startup, so the Channels page only offers what is installed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pages::channels::detect_at_startup();
+
     dioxus::launch(app::App);
 }

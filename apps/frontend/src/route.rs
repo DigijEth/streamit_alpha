@@ -44,7 +44,7 @@ use crate::pages::admin::{
     AdminUsersPage,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use crate::pages::{ClientSettingsPage, ControllerSettingsPage, RomLibraryPage};
+use crate::pages::{ChannelsPage, ClientSettingsPage, ControllerSettingsPage, RomLibraryPage};
 #[cfg(target_arch = "wasm32")]
 use crate::pages::GamesBrowsePage;
 use crate::pages::{
@@ -265,6 +265,13 @@ pub enum Route {
         #[cfg(target_arch = "wasm32")]
         #[route("/games", GamesBrowsePage)]
         RomLibrary {},
+        /// Channels (`pages::channels`): apps StreamIt opens for you, such as
+        /// PlayStation Plus. Desktop-only, like `RomLibrary`: it starts
+        /// programs installed on this PC. Safe to `#[cfg]` for the same
+        /// reason: a single `#[route]` with no layout markers of its own.
+        #[cfg(not(target_arch = "wasm32"))]
+        #[route("/channels", ChannelsPage)]
+        Channels {},
     #[end_layout]
 
     /// Player. Path param spelled `session_id` (Rust identifier

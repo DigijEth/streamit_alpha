@@ -84,6 +84,7 @@ pub fn AppShell() -> Element {
                     Link { class: "top-nav-link", to: Route::BrowseMovies {}, "Movies" }
                     Link { class: "top-nav-link", to: Route::BrowseTv {}, "Shows" }
                     GamesNavLink {}
+                    ChannelsNavLink {}
                     Link { class: "top-nav-link", to: Route::MyList {}, "My List" }
                     Link { class: "top-nav-link", to: Route::Watched {}, "Watched" }
                 }
@@ -195,6 +196,22 @@ fn GamesNavLink() -> Element {
     rsx! {
         Link { class: "top-nav-link", to: Route::RomLibrary {}, "My Games" }
     }
+}
+
+/// The top nav's "Channels" entry. Desktop-only, like `Route::Channels`;
+/// the web build renders nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[component]
+fn ChannelsNavLink() -> Element {
+    rsx! {
+        Link { class: "top-nav-link", to: Route::Channels {}, "Channels" }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[component]
+fn ChannelsNavLink() -> Element {
+    rsx! {}
 }
 
 /// The profile menu's "Playback settings" entry. Same compile-time

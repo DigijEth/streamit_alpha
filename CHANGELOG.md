@@ -14,6 +14,12 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Client:** **Channels** page (top nav, desktop). The first channel is
+  **PlayStation Plus**: StreamIt opens Sony's PlayStation Plus app to stream
+  PS Plus games from Sony's cloud. At startup it checks for
+  `C:\Program Files (x86)\PlayStationPlus\pspluslauncher.exe`; if the app
+  is not found it is not offered. The Settings tab sets a custom path (the
+  program or a folder to search); when set, only that path is checked.
 - **Client:** **Config files** tab in a core's settings, for cores that keep
   settings in files of their own (Dolphin's `Dolphin.ini` and `GFX.ini`).
   Every key in the file is editable; on/off values are switches; keys the

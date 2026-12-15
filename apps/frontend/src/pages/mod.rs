@@ -63,6 +63,9 @@ mod account;
 pub mod admin;
 mod browse_movies;
 mod browse_tv;
+// Desktop-only: launches apps installed on this PC.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod channels;
 // Desktop-only (see each module's own doc comment): `client_settings` is
 // this install's playback preferences — a browser tab has no player to
 // prefer anything for — and `first_run` is the wizard that runs before the
@@ -104,6 +107,8 @@ pub use abandoned::AbandonedPage;
 pub use account::AccountPage;
 pub use browse_movies::BrowseMoviesPage;
 pub use browse_tv::BrowseTvPage;
+#[cfg(not(target_arch = "wasm32"))]
+pub use channels::ChannelsPage;
 #[cfg(not(target_arch = "wasm32"))]
 pub use client_settings::ClientSettingsPage;
 #[cfg(not(target_arch = "wasm32"))]
