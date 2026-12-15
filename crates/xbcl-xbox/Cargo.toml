@@ -1,0 +1,8 @@
+[package]
+name = "xbcl-xbox"
+version.workspace = true
+edition.workspace = true
+description = "XBCL core for the original Xbox: kernel export table, guest memory and the kernel layer"
+
+[dependencies]
+xbcl-common = { path = "../xbcl-common" }

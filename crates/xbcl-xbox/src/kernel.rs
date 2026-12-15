@@ -1,0 +1,369 @@
+//! The Xbox kernel layer: our own implementation of the functions a game
+//! imports from `xboxkrnl.exe`.
+//!
+//! The runner calls [`Kernel::call`] with the import's ordinal and its
+//! arguments (already pulled off the game's stack or registers according to
+//! its [`Abi`](crate::exports::Abi)). The kernel does the work against the
+//! game's memory ([`GuestMemory`]) and returns an [`Outcome`] for the runner
+//! to put in EAX (or EDX:EAX).
+//!
+//! Functions are added a few at a time. [`IMPLEMENTED`] lists what exists;
+//! anything else comes back as [`Outcome::Unimplemented`] with its name, so a
+//! game's first missing call is named, not guessed at. The signatures come
+//! from the public-domain `nxdk` kernel header.
+
+use std::time::{Duration, Instant};
+
+use xbcl_common::handles::{Handle, HandleTable};
+
+use crate::exports::{self, Abi};
+use crate::heap::GuestHeap;
+use crate::memory::GuestMemory;
+
+pub const STATUS_SUCCESS: u32 = 0x0000_0000;
+pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
+pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
+pub const STATUS_NO_MEMORY: u32 = 0xC000_0017;
+
+/// Ticks per second of the performance counter. **Assumed** to be the Xbox
+/// CPU's 733.333 MHz time-stamp rate; unconfirmed against a real console.
+pub const PERF_FREQUENCY: u64 = 733_333_333;
+
+/// The kernel functions implemented so far, by name.
+pub const IMPLEMENTED: &[&str] = &[
+    "DbgPrint",
+    "ExAllocatePool",
+    "ExAllocatePoolWithTag",
+    "ExFreePool",
+    "ExQueryPoolBlockSize",
+    "HalReturnToFirmware",
+    "KeQueryPerformanceCounter",
+    "KeQueryPerformanceFrequency",
+    "MmAllocateContiguousMemory",
+    "MmFreeContiguousMemory",
+    "NtClearEvent",
+    "NtClose",
+    "NtCreateEvent",
+    "NtSetEvent",
+    "RtlInitAnsiString",
+];
+
+/// Whether the kernel layer implements the function with this ordinal.
+pub fn is_implemented(ordinal: u32) -> bool {
+    exports::by_ordinal(ordinal).is_some_and(|e| IMPLEMENTED.contains(&e.name))
+}
+
+/// Why the game left the kernel for good (`HalReturnToFirmware`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HaltReason {
+    Halt,
+    Reboot,
+    QuickReboot,
+    KdReboot,
+    FatalError,
+    Unknown(u32),
+}
+
+/// What a kernel call produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// A 32-bit result for EAX (a status, a pointer, or nothing).
+    Return(u32),
+    /// A 64-bit result for EDX:EAX.
+    Return64(u64),
+    /// The game asked to stop or restart the machine.
+    Halt(HaltReason),
+    /// A function we have not written yet, named.
+    Unimplemented(&'static str),
+    /// No export has this ordinal.
+    UnknownOrdinal(u32),
+    /// The game passed a pointer outside its memory where there is no status
+    /// to return it in.
+    BadAddress,
+}
+
+/// What a handle refers to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Object {
+    Event { signaled: bool, synchronization: bool },
+}
+
+/// Time source; tests can pin it.
+#[derive(Debug, Clone)]
+struct Clock {
+    start: Instant,
+    fixed: Option<Duration>,
+}
+
+impl Clock {
+    fn elapsed(&self) -> Duration {
+        self.fixed.unwrap_or_else(|| self.start.elapsed())
+    }
+}
+
+/// The kernel's state.
+#[derive(Debug)]
+pub struct Kernel {
+    /// Memory for `ExAllocatePool*`.
+    pub pool: GuestHeap,
+    /// Page-aligned memory for `MmAllocateContiguousMemory`.
+    pub contiguous: GuestHeap,
+    pub handles: HandleTable<Object>,
+    /// Text the game sent to `DbgPrint` (the format string only; variable
+    /// arguments are not formatted).
+    pub debug_output: Vec<String>,
+    clock: Clock,
+}
+
+impl Kernel {
+    pub fn new(pool: (u32, u32), contiguous: (u32, u32)) -> Self {
+        Self {
+            pool: GuestHeap::new(pool.0, pool.1),
+            contiguous: GuestHeap::new(contiguous.0, contiguous.1),
+            handles: HandleTable::new(),
+            debug_output: Vec::new(),
+            clock: Clock { start: Instant::now(), fixed: None },
+        }
+    }
+
+    /// Pins the time the game sees (for tests); `None` goes back to real time.
+    pub fn set_fixed_time(&mut self, elapsed: Option<Duration>) {
+        self.clock.fixed = elapsed;
+    }
+
+    /// Runs the kernel function with this ordinal.
+    pub fn call(&mut self, mem: &mut dyn GuestMemory, ordinal: u32, args: &[u32]) -> Outcome {
+        let Some(export) = exports::by_ordinal(ordinal) else { return Outcome::UnknownOrdinal(ordinal) };
+        if matches!(export.abi, Abi::Data) || !IMPLEMENTED.contains(&export.name) {
+            return Outcome::Unimplemented(export.name);
+        }
+        let a = |i: usize| args.get(i).copied().unwrap_or(0);
+        match export.name {
+            "ExAllocatePool" => Outcome::Return(self.pool.alloc(a(0), 16).unwrap_or(0)),
+            "ExAllocatePoolWithTag" => Outcome::Return(self.pool.alloc(a(0), 16).unwrap_or(0)),
+            "ExFreePool" => {
+                self.pool.free(a(0));
+                Outcome::Return(0)
+            }
+            "ExQueryPoolBlockSize" => Outcome::Return(self.pool.size_of(a(0)).unwrap_or(0)),
+            "MmAllocateContiguousMemory" => Outcome::Return(self.contiguous.alloc(a(0), 4096).unwrap_or(0)),
+            "MmFreeContiguousMemory" => {
+                self.contiguous.free(a(0));
+                Outcome::Return(0)
+            }
+            "RtlInitAnsiString" => self.rtl_init_ansi_string(mem, a(0), a(1)),
+            "KeQueryPerformanceFrequency" => Outcome::Return64(PERF_FREQUENCY),
+            "KeQueryPerformanceCounter" => {
+                let ticks = self.clock.elapsed().as_nanos() * u128::from(PERF_FREQUENCY) / 1_000_000_000;
+                Outcome::Return64(ticks as u64)
+            }
+            "NtCreateEvent" => self.nt_create_event(mem, a(0), a(2), a(3)),
+            "NtSetEvent" => self.nt_set_event(mem, a(0), a(1), true),
+            "NtClearEvent" => self.nt_set_event(mem, a(0), 0, false),
+            "NtClose" => Outcome::Return(match self.handles.close(a(0)) {
+                Ok(_) => STATUS_SUCCESS,
+                Err(_) => STATUS_INVALID_HANDLE,
+            }),
+            "HalReturnToFirmware" => Outcome::Halt(match a(0) {
+                0 => HaltReason::Halt,
+                1 => HaltReason::Reboot,
+                2 => HaltReason::QuickReboot,
+                3 => HaltReason::KdReboot,
+                4 => HaltReason::FatalError,
+                other => HaltReason::Unknown(other),
+            }),
+            "DbgPrint" => {
+                let text = mem
+                    .read_cstr(a(0), 1024)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_else(|| "<unreadable format string>".to_string());
+                self.debug_output.push(text);
+                Outcome::Return(0)
+            }
+            _ => Outcome::Unimplemented(export.name),
+        }
+    }
+
+    /// `RtlInitAnsiString(dest, src)`: points `dest` (an `ANSI_STRING`:
+    /// `u16` length, `u16` maximum length, `u32` buffer) at `src` without
+    /// copying. A null `src` gives an empty string. NT's rule, which the
+    /// Xbox kernel follows.
+    fn rtl_init_ansi_string(&mut self, mem: &mut dyn GuestMemory, dest: u32, src: u32) -> Outcome {
+        let (length, maximum) = if src == 0 {
+            (0u16, 0u16)
+        } else {
+            let Some(text) = mem.read_cstr(src, 0xFFFE) else { return Outcome::BadAddress };
+            (text.len() as u16, (text.len() + 1) as u16)
+        };
+        let ok = mem.write_u16(dest, length) && mem.write_u16(dest + 2, maximum) && mem.write_u32(dest + 4, src);
+        if ok {
+            Outcome::Return(0)
+        } else {
+            Outcome::BadAddress
+        }
+    }
+
+    /// `NtCreateEvent(&handle, attributes, type, initial_state)`. The type
+    /// is `NotificationEvent` (0) or `SynchronizationEvent` (1).
+    fn nt_create_event(&mut self, mem: &mut dyn GuestMemory, handle_out: u32, event_type: u32, initial: u32) -> Outcome {
+        if handle_out == 0 || event_type > 1 {
+            return Outcome::Return(STATUS_INVALID_PARAMETER);
+        }
+        let object = Object::Event { signaled: initial & 0xFF != 0, synchronization: event_type == 1 };
+        let Ok(handle) = self.handles.insert(object) else { return Outcome::Return(STATUS_NO_MEMORY) };
+        if !mem.write_u32(handle_out, handle) {
+            let _ = self.handles.close(handle);
+            return Outcome::Return(STATUS_INVALID_PARAMETER);
+        }
+        Outcome::Return(STATUS_SUCCESS)
+    }
+
+    /// `NtSetEvent` (`signal` true) and `NtClearEvent` (false). `previous` is
+    /// where `NtSetEvent` reports the earlier state (0 = don't).
+    fn nt_set_event(&mut self, mem: &mut dyn GuestMemory, handle: Handle, previous: u32, signal: bool) -> Outcome {
+        let Ok(Object::Event { signaled, .. }) = self.handles.get_mut(handle) else {
+            return Outcome::Return(STATUS_INVALID_HANDLE);
+        };
+        let was = std::mem::replace(signaled, signal);
+        if previous != 0 && !mem.write_u32(previous, u32::from(was)) {
+            return Outcome::Return(STATUS_INVALID_PARAMETER);
+        }
+        Outcome::Return(STATUS_SUCCESS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::FlatMemory;
+
+    fn ord(name: &str) -> u32 {
+        u32::from(exports::by_name(name).unwrap().ordinal)
+    }
+
+    /// 1 MiB of memory at 0x10000 with a pool and contiguous region inside.
+    fn setup() -> (Kernel, FlatMemory) {
+        (Kernel::new((0x20000, 0x40000), (0x40000, 0x80000)), FlatMemory::new(0x10000, 0x100000))
+    }
+
+    #[test]
+    fn every_implemented_name_is_a_real_function_the_dispatcher_handles() {
+        let (mut kernel, mut mem) = setup();
+        for name in IMPLEMENTED {
+            let export = exports::by_name(name).unwrap_or_else(|| panic!("{name} is not an export"));
+            assert!(!matches!(export.abi, Abi::Data), "{name} is data");
+            assert!(is_implemented(u32::from(export.ordinal)));
+            let outcome = kernel.call(&mut mem, u32::from(export.ordinal), &[]);
+            assert!(!matches!(outcome, Outcome::Unimplemented(_)), "{name} is listed but not handled");
+        }
+        let mut sorted = IMPLEMENTED.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(sorted, IMPLEMENTED, "kept in order, so the list is easy to scan");
+    }
+
+    #[test]
+    fn unknown_data_and_unwritten_functions_are_reported_by_name() {
+        let (mut kernel, mut mem) = setup();
+        assert_eq!(kernel.call(&mut mem, 9999, &[]), Outcome::UnknownOrdinal(9999));
+        assert_eq!(kernel.call(&mut mem, ord("ExEventObjectType"), &[]), Outcome::Unimplemented("ExEventObjectType"));
+        assert_eq!(kernel.call(&mut mem, ord("AvGetSavedDataAddress"), &[]), Outcome::Unimplemented("AvGetSavedDataAddress"));
+        assert!(!is_implemented(ord("AvGetSavedDataAddress")));
+    }
+
+    #[test]
+    fn pool_memory_is_allocated_queried_and_freed() {
+        let (mut kernel, mut mem) = setup();
+        let Outcome::Return(a) = kernel.call(&mut mem, ord("ExAllocatePool"), &[100]) else { panic!() };
+        let Outcome::Return(b) = kernel.call(&mut mem, ord("ExAllocatePoolWithTag"), &[40, 0x6574_6554]) else { panic!() };
+        assert!(a >= 0x20000 && b > a && b < 0x40000);
+        assert_eq!(kernel.call(&mut mem, ord("ExQueryPoolBlockSize"), &[a]), Outcome::Return(112));
+        kernel.call(&mut mem, ord("ExFreePool"), &[a]);
+        assert_eq!(kernel.call(&mut mem, ord("ExQueryPoolBlockSize"), &[a]), Outcome::Return(0), "freed");
+        assert_eq!(kernel.call(&mut mem, ord("ExAllocatePool"), &[0x1000_0000]), Outcome::Return(0), "too big gives null");
+    }
+
+    #[test]
+    fn contiguous_memory_is_page_aligned_and_freeable() {
+        let (mut kernel, mut mem) = setup();
+        let Outcome::Return(p) = kernel.call(&mut mem, ord("MmAllocateContiguousMemory"), &[5000]) else { panic!() };
+        assert_eq!(p % 4096, 0);
+        assert!(p >= 0x40000);
+        assert_eq!(kernel.contiguous.size_of(p), Some(8192));
+        kernel.call(&mut mem, ord("MmFreeContiguousMemory"), &[p]);
+        assert_eq!(kernel.contiguous.allocated_blocks(), 0);
+    }
+
+    #[test]
+    fn rtl_init_ansi_string_points_at_the_source_without_copying() {
+        let (mut kernel, mut mem) = setup();
+        mem.write(0x30000, b"D:\\default.xbe\0").then_some(()).unwrap();
+        assert_eq!(kernel.call(&mut mem, ord("RtlInitAnsiString"), &[0x31000, 0x30000]), Outcome::Return(0));
+        assert_eq!(mem.read_u16(0x31000), Some(14));
+        assert_eq!(mem.read_u16(0x31002), Some(15));
+        assert_eq!(mem.read_u32(0x31004), Some(0x30000));
+        // A null source gives an empty string.
+        kernel.call(&mut mem, ord("RtlInitAnsiString"), &[0x31010, 0]);
+        assert_eq!((mem.read_u16(0x31010), mem.read_u16(0x31012), mem.read_u32(0x31014)), (Some(0), Some(0), Some(0)));
+        // Bad pointers are reported, not panicked on.
+        assert_eq!(kernel.call(&mut mem, ord("RtlInitAnsiString"), &[0x31000, 0xFFFF_0000]), Outcome::BadAddress);
+        assert_eq!(kernel.call(&mut mem, ord("RtlInitAnsiString"), &[0xFFFF_0000, 0x30000]), Outcome::BadAddress);
+    }
+
+    #[test]
+    fn the_performance_counter_follows_the_clock() {
+        let (mut kernel, mut mem) = setup();
+        assert_eq!(kernel.call(&mut mem, ord("KeQueryPerformanceFrequency"), &[]), Outcome::Return64(PERF_FREQUENCY));
+        kernel.set_fixed_time(Some(Duration::from_secs(2)));
+        assert_eq!(kernel.call(&mut mem, ord("KeQueryPerformanceCounter"), &[]), Outcome::Return64(2 * PERF_FREQUENCY));
+        kernel.set_fixed_time(Some(Duration::from_millis(500)));
+        assert_eq!(kernel.call(&mut mem, ord("KeQueryPerformanceCounter"), &[]), Outcome::Return64(PERF_FREQUENCY / 2));
+        kernel.set_fixed_time(None);
+        let Outcome::Return64(a) = kernel.call(&mut mem, ord("KeQueryPerformanceCounter"), &[]) else { panic!() };
+        let Outcome::Return64(b) = kernel.call(&mut mem, ord("KeQueryPerformanceCounter"), &[]) else { panic!() };
+        assert!(b >= a, "real time never goes backwards");
+    }
+
+    #[test]
+    fn events_are_created_set_cleared_and_closed() {
+        let (mut kernel, mut mem) = setup();
+        let create = |kernel: &mut Kernel, mem: &mut FlatMemory, ty, initial| kernel.call(mem, ord("NtCreateEvent"), &[0x30100, 0, ty, initial]);
+        assert_eq!(create(&mut kernel, &mut mem, 0, 0), Outcome::Return(STATUS_SUCCESS));
+        let handle = mem.read_u32(0x30100).unwrap();
+        assert!(handle != 0 && handle % 4 == 0);
+
+        assert_eq!(kernel.call(&mut mem, ord("NtSetEvent"), &[handle, 0x30200]), Outcome::Return(STATUS_SUCCESS));
+        assert_eq!(mem.read_u32(0x30200), Some(0), "it was clear before");
+        assert_eq!(kernel.call(&mut mem, ord("NtSetEvent"), &[handle, 0x30200]), Outcome::Return(STATUS_SUCCESS));
+        assert_eq!(mem.read_u32(0x30200), Some(1), "and set the second time");
+        assert_eq!(kernel.call(&mut mem, ord("NtClearEvent"), &[handle]), Outcome::Return(STATUS_SUCCESS));
+        assert!(matches!(kernel.handles.get(handle), Ok(Object::Event { signaled: false, synchronization: false })));
+
+        assert_eq!(kernel.call(&mut mem, ord("NtClose"), &[handle]), Outcome::Return(STATUS_SUCCESS));
+        assert_eq!(kernel.call(&mut mem, ord("NtClose"), &[handle]), Outcome::Return(STATUS_INVALID_HANDLE), "closed twice");
+        assert_eq!(kernel.call(&mut mem, ord("NtSetEvent"), &[handle, 0]), Outcome::Return(STATUS_INVALID_HANDLE));
+    }
+
+    #[test]
+    fn bad_event_arguments_are_statuses_and_leak_no_handle() {
+        let (mut kernel, mut mem) = setup();
+        assert_eq!(kernel.call(&mut mem, ord("NtCreateEvent"), &[0x30100, 0, 2, 0]), Outcome::Return(STATUS_INVALID_PARAMETER), "bad type");
+        assert_eq!(kernel.call(&mut mem, ord("NtCreateEvent"), &[0, 0, 0, 0]), Outcome::Return(STATUS_INVALID_PARAMETER), "null out pointer");
+        assert_eq!(kernel.call(&mut mem, ord("NtCreateEvent"), &[0xFFFF_0000, 0, 0, 0]), Outcome::Return(STATUS_INVALID_PARAMETER), "bad pointer");
+        assert!(kernel.handles.is_empty(), "no handle was left behind");
+        kernel.call(&mut mem, ord("NtCreateEvent"), &[0x30100, 0, 1, 1]);
+        let handle = mem.read_u32(0x30100).unwrap();
+        assert!(matches!(kernel.handles.get(handle), Ok(Object::Event { signaled: true, synchronization: true })));
+    }
+
+    #[test]
+    fn returning_to_firmware_halts_and_debug_text_is_kept() {
+        let (mut kernel, mut mem) = setup();
+        assert_eq!(kernel.call(&mut mem, ord("HalReturnToFirmware"), &[1]), Outcome::Halt(HaltReason::Reboot));
+        assert_eq!(kernel.call(&mut mem, ord("HalReturnToFirmware"), &[0]), Outcome::Halt(HaltReason::Halt));
+        assert_eq!(kernel.call(&mut mem, ord("HalReturnToFirmware"), &[9]), Outcome::Halt(HaltReason::Unknown(9)));
+        mem.write(0x30000, b"loading %d\0").then_some(()).unwrap();
+        assert_eq!(kernel.call(&mut mem, ord("DbgPrint"), &[0x30000, 7]), Outcome::Return(0));
+        kernel.call(&mut mem, ord("DbgPrint"), &[0xFFFF_0000]);
+        assert_eq!(kernel.debug_output, vec!["loading %d".to_string(), "<unreadable format string>".to_string()]);
+    }
+}

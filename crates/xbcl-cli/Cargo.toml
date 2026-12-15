@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 xbcl-common = { path = "../xbcl-common" }
+xbcl-xbox = { path = "../xbcl-xbox" }
 
 [dev-dependencies]
 tempfile = "3"

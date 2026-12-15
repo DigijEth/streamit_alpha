@@ -10,15 +10,11 @@ use std::path::{Path, PathBuf};
 use xbcl_common::detect::{detect_path, Console};
 use xbcl_common::pe::{Import, PeImage};
 use xbcl_common::xbe::{Build, Xbe};
+use xbcl_xbox::exports::Abi;
+use xbcl_xbox::kernel::is_implemented;
 
 /// DLLs only a console has: a PC doesn't, so XBCL has to provide them.
 const CONSOLE_LIBRARIES: &[&str] = &["kernelx.dll", "xgameruntime.dll", "d3d12_xs.dll"];
-
-/// How many Xbox kernel functions XBCL implements. None yet: the kernel layer
-/// is not built. Counted from this so the report becomes true as it grows.
-fn xbox_kernel_implemented(_ordinal: u32) -> bool {
-    false
-}
 
 /// The file to inspect for `path`: the file itself, or the main executable
 /// of a game folder.
@@ -83,10 +79,18 @@ fn inspect_xbe(data: &[u8], out: &mut String) -> Result<(), String> {
         let _ = writeln!(out, "  {:<10} at {:#010x}, {:#x} bytes ({:#x} in the file)", s.name, s.virtual_addr, s.virtual_size, s.raw_size);
     }
     let imports = xbe.kernel_imports(data).map_err(|e| format!("couldn't read the kernel imports: {e}"))?;
-    let have = imports.iter().filter(|&&o| xbox_kernel_implemented(o)).count();
+    let have = imports.iter().filter(|&&o| is_implemented(o)).count();
     let _ = writeln!(out, "Kernel imports: {} (XBCL implements {have} of them)", imports.len());
-    let list: Vec<String> = imports.iter().map(|o| o.to_string()).collect();
-    let _ = writeln!(out, "  ordinals: {}", list.join(", "));
+    let _ = writeln!(out, "  ordinals: {}", imports.iter().map(u32::to_string).collect::<Vec<_>>().join(", "));
+    // The work list: every import, named, with what XBCL does about it.
+    for &ordinal in &imports {
+        let (name, abi) = match xbcl_xbox::exports::by_ordinal(ordinal) {
+            Some(e) => (e.name, if matches!(e.abi, Abi::Data) { " (data)" } else { "" }),
+            None => ("<not a kernel export>", ""),
+        };
+        let state = if is_implemented(ordinal) { "implemented" } else { "missing" };
+        let _ = writeln!(out, "  {ordinal:>4}  {name}{abi}  [{state}]");
+    }
     Ok(())
 }
 
@@ -166,8 +170,9 @@ mod tests {
         put32(&mut f, 0x348, 0x100);
         put32(&mut f, 0x34C, BASE + 0x3C8);
         f[0x3C8..0x3CE].copy_from_slice(b".data\0");
-        put32(&mut f, 0x2040, 0x8000_0001);
-        put32(&mut f, 0x2044, 0x8000_0042);
+        put32(&mut f, 0x2040, 0x8000_000E); // ExAllocatePool: implemented
+        put32(&mut f, 0x2044, 0x8000_0001); // AvGetSavedDataAddress: not yet
+        put32(&mut f, 0x2048, 0x8000_0FFF); // not a kernel export
         f
     }
 
@@ -179,8 +184,11 @@ mod tests {
         assert!(report.contains("Console: Xbox"), "{report}");
         assert!(report.contains("\"Homebrew Demo\" (id ABCD0001), retail build"), "{report}");
         assert!(report.contains(".text"), "{report}");
-        assert!(report.contains("Kernel imports: 2 (XBCL implements 0 of them)"), "{report}");
-        assert!(report.contains("ordinals: 1, 66"), "{report}");
+        assert!(report.contains("Kernel imports: 3 (XBCL implements 1 of them)"), "{report}");
+        assert!(report.contains("ordinals: 14, 1, 4095"), "{report}");
+        assert!(report.contains("14  ExAllocatePool  [implemented]"), "{report}");
+        assert!(report.contains("1  AvGetSavedDataAddress  [missing]"), "{report}");
+        assert!(report.contains("<not a kernel export>"), "{report}");
     }
 
     #[test]

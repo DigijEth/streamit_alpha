@@ -39,6 +39,15 @@ This repository builds two apps, and each entry says which one it affects:
   <file or folder>` reports a game's console, sections and imports (an Xbox
   game's kernel ordinals, or a GDK game's DLLs with the console-only ones
   flagged) and how many XBCL implements (none yet). Reads only; runs nothing.
+- **Server:** new `xbcl-xbox` crate, the original Xbox core's kernel layer. A
+  table of all 371 Xbox kernel exports by ordinal with their calling
+  conventions (generated from the public-domain `nxdk` definitions), a
+  guest-memory interface, a guest heap, and the first 15 kernel functions
+  (pool and contiguous memory, `RtlInitAnsiString`, performance counter,
+  events, `NtClose`, `HalReturnToFirmware`, `DbgPrint`); any other function a
+  game calls is reported by name. `xbcl inspect` now names each kernel import
+  and marks it implemented or missing. 17 tests. No game is run yet: the
+  runner is not written.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

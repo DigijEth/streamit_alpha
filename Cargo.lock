@@ -10373,6 +10373,7 @@ version = "0.6.0"
 dependencies = [
  "tempfile",
  "xbcl-common",
+ "xbcl-xbox",
 ]
 
 [[package]]
@@ -10381,6 +10382,13 @@ version = "0.6.0"
 dependencies = [
  "tempfile",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "xbcl-xbox"
+version = "0.6.0"
+dependencies = [
+ "xbcl-common",
 ]
 
 [[package]]

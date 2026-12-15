@@ -25,6 +25,7 @@ members = [
     "crates/media-h3",
     "crates/xbcl-common",
     "crates/xbcl-cli",
+    "crates/xbcl-xbox",
     "apps/frontend",
     "apps/tray",
 ]
