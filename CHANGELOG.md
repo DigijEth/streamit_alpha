@@ -30,6 +30,11 @@ This repository builds two apps, and each entry says which one it affects:
   address, since with a VPN active (NordLynx here) `255.255.255.255` leaves
   through the VPN and reaches no console; the network's own broadcast
   address works.
+- **Client:** `ps-remote-play` step 4: session control for PS5 and PS4: the
+  `/sess/init` request and nonce, the `/sess/ctrl` request with its encrypted
+  fields, and the binary control channel after it (heartbeats answered,
+  sign-in passcode, session ready, rest mode, resync on a garbled stream).
+  Tested end to end against a simulated console on loopback.
 - **Client:** `ps-remote-play` step 3: the session key derivation for PS5
   and PS4, the per-field context keys, the streaminfo IV, and pairing
   crypto for both routes: PIN (the 8-digit code on the console) and account
