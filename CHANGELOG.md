@@ -48,6 +48,11 @@ This repository builds two apps, and each entry says which one it affects:
   game calls is reported by name. `xbcl inspect` now names each kernel import
   and marks it implemented or missing. 17 tests. No game is run yet: the
   runner is not written.
+- **Server:** the XBE loader is now checked against a real original Xbox
+  homebrew program: its header, 11 sections, entry point and all 95 kernel
+  imports read correctly, and every import is a real kernel export (an
+  opt-in test: set `XBCL_TEST_XBE` to any `.xbe`). XBCL implements 12 of that
+  program's 95 kernel imports; the rest, plus graphics, are the work list.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

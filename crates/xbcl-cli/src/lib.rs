@@ -230,4 +230,28 @@ mod tests {
         std::fs::write(empty.path().join("MicrosoftGame.Config"), b"<Game/>").unwrap();
         assert!(inspect(empty.path()).unwrap_err().contains("no .exe"));
     }
+
+    /// Checks the loader against a real XBE: set `XBCL_TEST_XBE` to its path
+    /// and run `cargo test -p xbcl-cli -- --ignored real_xbe`. Every import must
+    /// name a real kernel export, and the entry point must sit in a section; a
+    /// wrongly decoded thunk table or entry point would fail one of these.
+    #[test]
+    #[ignore = "needs XBCL_TEST_XBE to point at a real .xbe"]
+    fn real_xbe_parses_and_its_imports_are_real_kernel_exports() {
+        let Some(path) = std::env::var_os("XBCL_TEST_XBE") else { panic!("set XBCL_TEST_XBE") };
+        let data = std::fs::read(&path).unwrap();
+        let xbe = Xbe::parse(&data).unwrap();
+        assert!(!xbe.sections.is_empty());
+        assert!(
+            xbe.sections.iter().any(|s| xbe.entry_point >= s.virtual_addr && xbe.entry_point - s.virtual_addr < s.virtual_size),
+            "the entry point is inside a section"
+        );
+        assert_eq!(xbe.map(&data).unwrap().len(), xbe.size_of_image as usize);
+        let imports = xbe.kernel_imports(&data).unwrap();
+        assert!(!imports.is_empty());
+        for ordinal in &imports {
+            assert!(xbcl_xbox::exports::by_ordinal(*ordinal).is_some(), "ordinal {ordinal} is not a kernel export");
+        }
+        eprintln!("{} sections, {} kernel imports, all real exports", xbe.sections.len(), imports.len());
+    }
 }
