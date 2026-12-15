@@ -172,7 +172,7 @@ everything else, dump the BIOS from a console you own.
 | System | Open-source option | Notes |
 | --- | --- | --- |
 | PlayStation (PS1) | [OpenBIOS](https://github.com/pcsx-redux/nugget/tree/main/openbios) (PCSX-Redux) | Free PS1 BIOS replacement. Most games boot; see its compatibility list. |
-| PlayStation 2 | None | No open-source PS2 BIOS exists. A dump from your own console is required. |
+| PlayStation 2 | [Play!](https://github.com/jpd002/Play-) (no BIOS needed) | Play! emulates the BIOS itself, so it runs without one; compatibility is lower than PCSX2's. PCSX2 (LRPS2) needs a dump from your own console. |
 | Nintendo 64 | Not needed | N64 cores run without a BIOS. |
 | Game Boy / Game Boy Color | [SameBoy boot ROMs](https://github.com/LIJI32/SameBoy/tree/master/BootROMs) | Open-source boot ROMs. Most cores run without one. |
 | Game Boy Advance | [Cult-of-GBA BIOS](https://github.com/Cult-of-GBA/BIOS) | MIT-licensed replacement BIOS. mGBA also has its own built in. |
