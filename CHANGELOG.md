@@ -204,6 +204,10 @@ This repository builds two apps, and each entry says which one it affects:
   temporary folder.
 
 ### Build
+- **Both:** `build-installers.bat` (double-click) builds the release server, web
+  UI and desktop client, then both installers into `installer\Output\`.
+  It checks the tools it needs first and stops with a clear message if one
+  is missing. Nothing is installed or launched.
 - **Client:** Depends on the rebuilt `streamit-emulation` workspace (sibling checkout at
   `../streamit-emulation`); see that repository's changelog.
 - **Client:** FFmpeg moved from 9.0 to **9.1** (`ffmpeg-next` 9.1.0,
