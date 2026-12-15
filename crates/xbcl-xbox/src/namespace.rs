@@ -94,6 +94,12 @@ impl Namespace {
         let mut ns = Namespace { links: HashMap::new(), devices: Vec::new() };
         ns.add_device(r"\Device\CdRom0", 'D');
         ns.add_device(r"\Device\Harddisk0\Partition1", 'E');
+        // The rest of the fixed hard-drive layout: C is the system partition, and
+        // X, Y, Z are the three game-cache partitions.
+        ns.add_device(r"\Device\Harddisk0\Partition2", 'C');
+        ns.add_device(r"\Device\Harddisk0\Partition3", 'X');
+        ns.add_device(r"\Device\Harddisk0\Partition4", 'Y');
+        ns.add_device(r"\Device\Harddisk0\Partition5", 'Z');
         ns.create_link(r"\??\D:", r"\Device\CdRom0");
         ns.create_link(r"\??\E:", r"\Device\Harddisk0\Partition1");
         ns
@@ -170,7 +176,7 @@ mod tests {
     fn a_device_name_only_matches_on_a_path_boundary() {
         let ns = Namespace::new();
         assert_eq!(ns.resolve(r"\Device\CdRom01\x"), Err(ResolveError::UnknownDevice));
-        assert_eq!(ns.resolve(r"\Device\Harddisk0\Partition2\x"), Err(ResolveError::UnknownDevice));
+        assert_eq!(ns.resolve(r"\Device\Harddisk0\Partition9\x"), Err(ResolveError::UnknownDevice));
         assert_eq!(ns.resolve(r"\Somewhere\Else"), Err(ResolveError::UnknownDevice));
         assert_eq!(ns.resolve(""), Err(ResolveError::UnknownDevice));
     }

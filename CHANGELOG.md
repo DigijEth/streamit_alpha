@@ -133,6 +133,14 @@ This repository builds two apps, and each entry says which one it affects:
   kernel calls. It now stops reading the raw disk's sector at 0x800 (a layout
   XBCL doesn't know yet, so the raw disk reads fail and the game restarts
   itself). The raw disk (`\Device\Harddisk0\Partition0`) opens as a scratch file.
+- **Server:** the runner takes the homebrew through XAPI's whole startup and
+  into the graphics library. The cache-partition database on the raw disk
+  turned out to be something the game initialises itself (a magic number, a
+  version and an end marker it writes when they're missing), and it divides by
+  the kernel's `HalDiskCachePartitionCount`, which is now 3 like a real drive.
+  The rest of the fixed hard-drive layout exists as devices and drives (C:,
+  X:, Y:, Z:). The run now ends in Direct3D's start-up poking the GPU's
+  registers at 0xFD000000, which is what the graphics work picks up next.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS

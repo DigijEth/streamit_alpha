@@ -301,11 +301,6 @@ impl Kernel {
     // -----------------------------------------------------------------------
 
     pub(crate) fn nt_read_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, buffer: u32, length: u32, offset_ptr: u32) -> u32 {
-        // The raw disk has no real contents. Rather than hand a game zeros it
-        // will misread as a disk layout, say the read failed.
-        if matches!(self.handles.get(handle), Ok(Object::File(f)) if f.path.ends_with("$xbcl_partition0")) {
-            return fail(mem, iosb, 0xC000_0185); // STATUS_IO_DEVICE_ERROR
-        }
         let (host, pos, directory) = match self.handles.get(handle) {
             Ok(Object::File(f)) => (f.host.clone(), f.pos, f.directory),
             _ => return STATUS_INVALID_HANDLE,

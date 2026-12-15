@@ -320,11 +320,14 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
     kernel.set_virtual_range(virtual_range.0, virtual_range.1);
     let overlay = std::env::temp_dir().join("xbcl").join(format!("{:08x}", xbe.title_id));
     // The overlay folders have to exist: an empty E: drive must still have a root to open.
-    for sub in ["d", "e"] {
+    for sub in ["d", "e", "c", "x", "y", "z"] {
         let _ = std::fs::create_dir_all(overlay.join(sub));
     }
     kernel.vfs.mount('D', Some(game_dir), overlay.join("d"));
     kernel.vfs.mount('E', None, overlay.join("e"));
+    for drive in ['C', 'X', 'Y', 'Z'] {
+        kernel.vfs.mount(drive, None, overlay.join(drive.to_ascii_lowercase().to_string()));
+    }
 
     // 4. Wire the imports: a stub per function, a zeroed block per data export.
     let stub_area = host::alloc(0, imports.len().max(1) * 64).ok_or("couldn't allocate the kernel stubs")?;
@@ -335,6 +338,12 @@ pub fn run_xbe(path: &Path, seconds: u64) -> Result<String, String> {
                 let block = host::alloc(0, 256).ok_or("couldn't allocate a kernel data block")?;
                 if e.name == "KeTickCount" {
                     tick_count_at = Some(block);
+                }
+                // Starting values for the data a game reads straight out of the kernel.
+                // A real hard drive has three cache partitions (X, Y, Z) and XAPI
+                // divides by this number, so zero is not an option.
+                if e.name == "HalDiskCachePartitionCount" {
+                    xbcl_xbox::GuestMemory::write_u32(&mut mem, block, 3);
                 }
                 block
             }
