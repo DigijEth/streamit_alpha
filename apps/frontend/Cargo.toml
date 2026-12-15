@@ -100,7 +100,7 @@ ps-remote-play = { path = "../../crates/ps-remote-play" }
 local-games = { workspace = true }
 # Unpacks the libretro buildbot archives, which hold one core each.
 zip = { version = "2", default-features = false, features = ["deflate"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "http2"] }
 open = "5"
 tracing = "0.1"
 # The emulation facade, for its buildbot core catalogue: `buildbot_core`

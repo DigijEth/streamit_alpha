@@ -143,6 +143,11 @@ This repository builds two apps, and each entry says which one it affects:
   choice that cannot work.
 
 ### Fixed
+- **Client:** The client crashed on launch once its server address moved to
+  HTTPS (`hyper-util: http2 feature is not enabled`): the pinned TLS setup
+  offers HTTP/2 and the server accepts it, but the client's HTTP library was
+  built without HTTP/2. `reqwest` now has its `http2` feature in
+  `client-api` and the client.
 - **Client:** Opening Settings for the Mesen or VBA-M core crashed the app.
   Settings now open for every core in the store.
 - **Client:** The stable (1.22.2) builds of Dolphin, BlastEm and FCEUmm list

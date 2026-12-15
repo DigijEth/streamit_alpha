@@ -44,6 +44,9 @@ js-sys = "0.3"
 # Neither this crate nor its dependency is reachable from the `wasm32`
 # build, whose TLS belongs to the browser.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# `http2`: the pinned TLS config (`streamit-secure-transport`) offers h2 in
+# ALPN and the server accepts it, so the client must be able to speak it;
+# without the feature hyper-util panics on the first HTTPS request.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "http2"] }
 streamit-secure-transport = { workspace = true }
 tracing = "0.1"
