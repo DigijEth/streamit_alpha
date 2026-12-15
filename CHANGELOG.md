@@ -32,6 +32,9 @@ This repository builds two apps, and each entry says which one it affects:
   browser warning. Uninstalling removes the trust; the certificate stays with
   the server's data so a reinstall keeps the same identity. No certificate is
   ever shipped in an installer; each server makes its own.
+- README: an **Emulator BIOS files** section listing open-source BIOS
+  replacements per console (PS1 OpenBIOS, Game Boy, GBA, DS, MSX, Amiga,
+  Xbox) and which consoles need no BIOS or have no open option (PS2).
 - **Client:** On startup, a saved `http://` server address is moved to
   `https://` once the server answers over HTTPS (the certificate is pinned on
   first contact, as in setup).

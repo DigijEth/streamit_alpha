@@ -162,6 +162,30 @@ setup wizard handles the rest.
 The client finds servers on your network automatically. If it cannot, you can
 enter an address by hand.
 
+## Emulator BIOS files
+
+StreamIt never ships BIOS or firmware files. Put them in the emulation
+folder's `system` directory (`%LOCALAPPDATA%\StreamIt\Emulation\system` on
+Windows). Where an open-source replacement exists, it is listed below; for
+everything else, dump the BIOS from a console you own.
+
+| System | Open-source option | Notes |
+| --- | --- | --- |
+| PlayStation (PS1) | [OpenBIOS](https://github.com/pcsx-redux/nugget/tree/main/openbios) (PCSX-Redux) | Free PS1 BIOS replacement. Most games boot; see its compatibility list. |
+| PlayStation 2 | None | No open-source PS2 BIOS exists. A dump from your own console is required. |
+| Nintendo 64 | Not needed | N64 cores run without a BIOS. |
+| Game Boy / Game Boy Color | [SameBoy boot ROMs](https://github.com/LIJI32/SameBoy/tree/master/BootROMs) | Open-source boot ROMs. Most cores run without one. |
+| Game Boy Advance | [Cult-of-GBA BIOS](https://github.com/Cult-of-GBA/BIOS) | MIT-licensed replacement BIOS. mGBA also has its own built in. |
+| Nintendo DS | [melonDS FreeBIOS](https://github.com/melonDS-emu/melonDS/tree/master/freebios) | Built into melonDS; used automatically when no BIOS is supplied. |
+| GameCube / Wii | Not needed | Dolphin runs games without the system menu. |
+| PSP | Not needed | PPSSPP runs without firmware. |
+| Dreamcast | Built into Flycast | Flycast has its own BIOS replacement; a real BIOS improves compatibility. |
+| Sega Saturn | Built into Kronos/Yabause | Beetle Saturn needs a real BIOS. |
+| Sega CD, PC Engine CD, 3DO, Neo Geo | None | A dump from your own hardware is required. |
+| MSX | [C-BIOS](https://cbios.sourceforge.net/) | Open-source MSX BIOS, supported by blueMSX. |
+| Amiga | [AROS ROM](https://github.com/aros-development-team/AROS) | Open-source Kickstart replacement, built into PUAE. Some games need a real Kickstart. |
+| Original Xbox | [Cromwell](https://github.com/XboxDev/cromwell) | Free Xbox BIOS, but it boots Linux only and cannot run games. Emulating Xbox games needs dumps from your own console. |
+
 ## Building from source
 
 Requires a recent stable Rust toolchain.
