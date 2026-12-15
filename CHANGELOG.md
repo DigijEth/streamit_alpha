@@ -14,17 +14,11 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
-- **Server:** two new pieces towards booting the real Xbox firmware. (1) A QCOW2
+- **Server:** a QCOW2
   disk-image reader and a FATX file-system reader (both with tests) and the
   command `xbcl hdd <image.qcow2> [ls <drive> [path] | get <drive> <path> <out>]`,
   which lists the Xbox hard drive's partitions and copies files out of them.
-  (2) `xbcl-vm`, a full-system path: it boots the console's own boot ROM and BIOS
-  in a virtual machine using the Windows Hypervisor Platform (the guest runs on
-  the real CPU; the platform's instruction emulator hands every hardware access
-  to XBCL's device bus). The boot ROM already runs and configures the chipset
-  over PCI; the devices it asks for next (PCI configuration, the SMBus to the
-  system controller) are the next to build. The boot ROM and BIOS are supplied
-  by the user and are never part of the repository.
+  (The first full-system experiment, booting the console BIOS in a virtual machine, was dropped: XBCL is a compatibility layer, not an emulator.)
 - **Server:** **the first 3D picture.** The 3D engine now draws triangles: it
   reads vertex arrays (floats, bytes, shorts), runs them through the chip's
   fixed-function transform (the composite matrix) or through a vertex program
