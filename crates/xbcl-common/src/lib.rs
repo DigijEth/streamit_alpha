@@ -6,12 +6,15 @@
 //! - [`detect`]: which console a game is for, from its first bytes or the
 //!   files in its folder, so the right core runs it.
 //! - [`handles`]: the NT-style kernel handle table.
+//! - [`pe`]: reading Windows PE executables: headers, imports, and laying the
+//!   image out in memory with relocations applied. Never runs anything.
 //! - [`vfs`]: console drive letters mapped to host folders, with writes sent
 //!   to an overlay so the game folder is never modified.
 //! - [`Core`]: the interface every console core provides.
 
 pub mod detect;
 pub mod handles;
+pub mod pe;
 pub mod vfs;
 
 use std::path::Path;

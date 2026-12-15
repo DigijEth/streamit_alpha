@@ -25,6 +25,12 @@ This repository builds two apps, and each entry says which one it affects:
   or folder, an NT-style kernel handle table, and a file-system overlay that
   keeps the game folder read-only (writes go to a separate folder), plus the
   `Core` interface each console core implements. 17 tests.
+- **Server:** `xbcl-common` can now read Windows PE executables: headers, sections,
+  imports (names and ordinals, with their import-table addresses), and it can
+  lay an image out in memory with base relocations applied for any load
+  address. It never runs anything. Tested on a hand-built file, with every
+  truncation and single-byte corruption of it (errors, never panics), and on
+  real Windows system DLLs (kernel32, user32, ntdll, d3d12). 23 tests.
 - **Server:** **Experimental HTTP/3.** With `http3 = true` under `[server]`
   (or `STREAMIT_SERVER__HTTP3=true`) the server also serves the same app over
   QUIC on the same port number over UDP, with its own certificate, and HTTPS
