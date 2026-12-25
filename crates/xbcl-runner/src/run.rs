@@ -420,6 +420,8 @@ fn sample_regs(native_id: u32) -> Option<[u32; 179]> {
 const GPU_VECTOR: u32 = 0x33;
 const USB0_VECTOR: u32 = 0x31;
 const USB1_VECTOR: u32 = 0x39;
+/// The AC'97 audio interface (bus level 6).
+const AUDIO_VECTOR: u32 = 0x36;
 
 /// Calls every connected interrupt handler registered for `vector`, on the calling thread (which
 /// must be a guest thread with its thread block installed).
@@ -739,10 +741,14 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 if REPORTING.load(Ordering::Relaxed) {
                     return;
                 }
-                let asserted = {
+                let (asserted, audio) = {
                     let mut hw = rt().peripherals.lock().unwrap_or_else(|e| e.into_inner());
-                    hw.process_usb(&mut HostMemory)
+                    let usb = hw.process_usb(&mut HostMemory);
+                    (usb, hw.process_audio(&mut HostMemory))
                 };
+                if audio {
+                    call_isrs(AUDIO_VECTOR);
+                }
                 if asserted[0] {
                     call_isrs(USB0_VECTOR);
                 }
@@ -895,6 +901,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                     }
                 }
             }
+            let _ = writeln!(out, "Audio engine: {} ms run; PCM out (list, index, last, status, control) = {:x?}", hw.audio_ticks, hw.audio_state());
             let _ = writeln!(out, "Other hardware register accesses: {}", hw.accesses);
                 let _ = writeln!(out, "  last access came from eip={:#x}", rt.last_periph_eip.load(Ordering::Relaxed));
                 let _ = writeln!(out, "  most recent: {}", hw.recent.iter().map(|a| format!("{}{:#x}={:#x}", if a.write { "w" } else { "r" }, a.addr, a.value)).collect::<Vec<_>>().join(" "));
@@ -915,6 +922,8 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         }
     }
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("reading kernel state"); }
+    let ints = rt.shared.with(|k, _| k.interrupts.clone());
+    let _ = writeln!(out, "Interrupts registered (vector, routine, connected): {}", ints.iter().map(|i| format!("{:#x}/{:#x}/{}", i.vector, i.routine, i.connected)).collect::<Vec<_>>().join(", "));
     let (debug, display) = rt.shared.with(|k, _| (k.debug_output.clone(), k.display));
     if let Some(d) = display {
         let _ = writeln!(out, "Display mode set: {d:?}");

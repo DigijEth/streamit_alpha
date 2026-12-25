@@ -103,6 +103,9 @@ pub struct Peripherals {
     pub usb: [crate::usb::Ohci; 2],
     plain: HashMap<u32, u32>,
     pub trace: Vec<Access>,
+    /// Milliseconds of audio engine time run.
+    pub audio_ticks: u64,
+    identity: Vec<(u32, u32)>,
     pub accesses: u64,
     pub counts: HashMap<u32, u64>,
     /// The most recent accesses (a ring), for when a game is stuck on one.
@@ -119,6 +122,8 @@ impl Peripherals {
             plain: HashMap::new(),
             trace: Vec::new(),
             accesses: 0,
+            audio_ticks: 0,
+            identity: Vec::new(),
             counts: HashMap::new(),
             recent: std::collections::VecDeque::new(),
         }
@@ -146,9 +151,74 @@ impl Peripherals {
     /// Address ranges where "physical" and game addresses are the same number (the image, the pool,
     /// general virtual memory), for the USB controllers' memory access.
     pub fn set_identity_ranges(&mut self, ranges: Vec<(u32, u32)>) {
+        self.identity = ranges.clone();
         for hc in &mut self.usb {
             hc.identity = ranges.clone();
         }
+    }
+
+    /// Runs one millisecond of the AC'97 "PCM out" DMA engine (the interface the audio chip's output
+    /// goes through). The game hands it a ring of up to 32 buffers (a "buffer descriptor list" in
+    /// memory); the engine plays them in order at 48 kHz, tracks its position, and reports a buffer
+    /// finishing or the list running out, with an interrupt when the game asked for one. Returns
+    /// whether the interrupt line is raised. The samples played are appended to `audio_out`.
+    /// Register layout (the PCM-out block at +0x110) is the Intel AC'97 bus-master standard.
+    pub fn process_audio(&mut self, mem: &mut dyn crate::memory::GuestMemory) -> bool {
+        const BASE: u32 = 0xFEC0_0110;
+        let get = |s: &Self, off: u32| s.plain.get(&(BASE + off)).copied().unwrap_or(0);
+        let (bdbar, w1, w2) = (get(self, 0), get(self, 4), get(self, 8));
+        let (mut civ, lvi, mut sr) = (w1 & 0xFF, (w1 >> 8) & 0xFF, (w1 >> 16) & 0xFFFF);
+        let (mut picb, cr) = (w2 & 0xFFFF, w2 >> 24);
+        if cr & 1 == 0 || bdbar == 0 {
+            sr |= 1; // DMA controller halted
+        } else {
+            sr &= !1;
+            // 48 stereo samples pass each millisecond; a fresh buffer is loaded when the last one ended.
+            let mut budget = 48u32;
+            while budget > 0 {
+                if picb == 0 {
+                    let entry = self.phys(bdbar.wrapping_add(8 * civ));
+                    let (Some(_ptr), Some(ctl)) = (mem.read_u32(entry), mem.read_u32(entry + 4)) else { break };
+                    picb = ctl & 0xFFFF; // length in samples (two channels per sample slot pair)
+                    if picb == 0 {
+                        picb = 0x10000 / 2;
+                    }
+                }
+                let step = budget.min(picb);
+                picb -= step;
+                budget -= step;
+                if picb == 0 {
+                    let entry = self.phys(bdbar.wrapping_add(8 * civ));
+                    let ctl = mem.read_u32(entry + 4).unwrap_or(0);
+                    if ctl & (1 << 31) != 0 {
+                        sr |= 1 << 3; // buffer completion (IOC) status
+                    }
+                    if civ == lvi {
+                        sr |= (1 << 2) | 1; // last valid buffer done, controller halts
+                        self.plain.insert(BASE + 8, picb | (get(self, 8) & 0x00FF_0000) | ((cr & !1) << 24));
+                        break;
+                    }
+                    civ = (civ + 1) & 31;
+                }
+            }
+        }
+        self.plain.insert(BASE + 4, civ | (lvi << 8) | (sr << 16));
+        let cr_now = self.plain.get(&(BASE + 8)).copied().unwrap_or(w2) >> 24;
+        let keep = self.plain.get(&(BASE + 8)).copied().unwrap_or(w2) & 0x00FF_0000;
+        self.plain.insert(BASE + 8, picb | keep | (cr_now << 24));
+        self.audio_ticks += 1;
+        (sr & (1 << 3) != 0 && cr_now & (1 << 3) != 0) || (sr & (1 << 2) != 0 && cr_now & (1 << 2) != 0)
+    }
+
+    /// The PCM-out registers as (list base, current index, last valid index, status, control), for reports.
+    pub fn audio_state(&self) -> (u32, u32, u32, u32, u32) {
+        let g = |o: u32| self.plain.get(&(0xFEC0_0110 + o)).copied().unwrap_or(0);
+        (g(0), g(4) & 0xFF, (g(4) >> 8) & 0xFF, (g(4) >> 16) & 0xFFFF, g(8) >> 24)
+    }
+
+    /// A physical address as an address in this process (see the USB controllers' equivalent).
+    fn phys(&self, p: u32) -> u32 {
+        if p >= 0x8000_0000 || self.identity.iter().any(|&(s, e)| p >= s && p < e) { p } else { 0x8000_0000 + p }
     }
 
     /// Sets what the plugged-in gamepad reports.
@@ -216,6 +286,14 @@ impl Peripherals {
                 // out, microphone and digital out, at +0x0B, +0x1B, +0x2B and +0x7B of the 0xFEC00100 block)
                 // have a "reset registers" bit (bit 1) that the hardware clears when the
                 // reset is done. Games write it and spin until it drops.
+                // The PCM-out status register (upper half of this word) clears bits written as 1; the
+                // current-buffer index (low byte) is read-only; the last-valid index is plain.
+                if aligned == 0xFEC0_0114 {
+                    let written_sr = ((value << shift) & mask) >> 16;
+                    let sr = (old >> 16) & !(written_sr & 0x1C);
+                    let lvi_part = if mask & 0xFF00 != 0 { merged(old) & 0xFF00 } else { old & 0xFF00 };
+                    new = (old & 0xFF) | lvi_part | (sr << 16);
+                }
                 if matches!(aligned, 0xFEC0_0108 | 0xFEC0_0118 | 0xFEC0_0128 | 0xFEC0_0178) {
                     new &= !(0x02 << 24);
                 }
@@ -287,6 +365,30 @@ mod tests {
         let mut p = Peripherals::new();
         p.write(0xFEC0_011B, 1, 0x02); // reset registers, on the "audio out" control
         assert_eq!(p.read(0xFEC0_011B, 1) & 0x02, 0);
+    }
+
+    #[test]
+    fn the_pcm_out_engine_plays_a_buffer_list_and_interrupts() {
+        use crate::memory::{FlatMemory, GuestMemory};
+        let mut mem = FlatMemory::new(0xFE00_0000, 0x1000);
+        let mut p = Peripherals::new();
+        // two buffers of 96 samples (2 ms each); the second ends the list and asks for an interrupt
+        mem.write_u32(0xFE00_0000, 0x1000);
+        mem.write_u32(0xFE00_0004, 96);
+        mem.write_u32(0xFE00_0008, 0x2000);
+        mem.write_u32(0xFE00_000C, (1 << 31) | 96);
+        p.write(0xFEC0_0110, 4, 0xFE00_0000); // list base
+        p.write(0xFEC0_0115, 1, 1); // last valid index = 1
+        p.write(0xFEC0_011B, 1, 0x09); // run + interrupt on completion
+        let mut raised = false;
+        for _ in 0..4 {
+            raised |= p.process_audio(&mut mem);
+        }
+        assert!(raised);
+        let status = p.read(0xFEC0_0116, 2);
+        assert!(status & 0x08 != 0 && status & 0x04 != 0, "completion and last-buffer flags: {status:#x}");
+        p.write(0xFEC0_0116, 2, 0x1C); // acknowledge
+        assert_eq!(p.read(0xFEC0_0116, 2) & 0x1C, 0);
     }
 
     #[test]

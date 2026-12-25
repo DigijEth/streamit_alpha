@@ -14,6 +14,13 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the audio output interface (the AC'97 "PCM out" DMA engine) is
+  modelled: the game's buffer list is walked at 48 kHz, completion and
+  end-of-list statuses are raised (and acknowledged by writing ones), and the
+  audio interrupt (vector 0x36) calls the game's handler. The dashboard
+  programs it but never starts it, because the sound it would play is mixed
+  by the console's separate audio processor (APU), which is not built yet, so
+  there is still no sound.
 - **Server:** the retail dashboard now reads the gamepad (its input library
   enumerates the controller and receives scripted button reports) and reacts:
   after Down and A presses (`--press down@8,a@11`) its screen changes to the
