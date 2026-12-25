@@ -34,6 +34,8 @@ pub enum Command {
     Screenshot(String),
     Restart,
     Log(String),
+    /// Report where every game thread is executing (pauses each for a moment).
+    Threads,
 }
 
 pub fn parse_command(line: &str) -> Result<Option<Command>, String> {
@@ -52,6 +54,7 @@ pub fn parse_command(line: &str) -> Result<Option<Command>, String> {
         "screenshot" if !rest.is_empty() => Command::Screenshot(rest.to_string()),
         "screenshot" => return Err("screenshot needs a file name".into()),
         "restart" => Command::Restart,
+        "threads" => Command::Threads,
         "log" => Command::Log(rest.to_string()),
         other => return Err(format!("unknown command \"{other}\"")),
     }))
@@ -113,6 +116,17 @@ pub fn log_text() -> String {
 
 pub fn log_clear() {
     with_log(|l| l.lines.clear());
+}
+
+static SAMPLE_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the runner to report where each game thread is (done on its next statistics tick).
+pub fn request_sample() {
+    SAMPLE_REQUEST.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn take_sample_request() -> bool {
+    SAMPLE_REQUEST.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Where the hook's command file is.

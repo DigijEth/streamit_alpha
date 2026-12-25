@@ -95,6 +95,17 @@ pub struct Nv2a {
     kicks: Vec<Kick>,
     /// How many times the game has moved a channel's PUT pointer.
     pub kick_count: u64,
+    /// The channel whose command is being executed (handles are looked up per channel).
+    current_channel: u32,
+    /// How the last command-buffer run ended.
+    pub last_exec: String,
+    header_ring: std::collections::VecDeque<(u32, u32)>,
+    /// The last dozen command headers (and their offsets) when a suspiciously long one appeared.
+    pub suspicious_headers: Option<Vec<(u32, u32)>>,
+    /// The first time a semaphore pointed outside RAM: (channel, handle, object words, object offset).
+    pub bad_semaphore: Option<(u32, u32, Option<[u32; 3]>, Option<u32>)>,
+    /// The first command header that carried more than 16 words, and where it sat.
+    pub long_runs: Vec<u32>,
     /// Copies performed by the copy engine.
     pub copies: u64,
     /// Image blits performed.
@@ -139,7 +150,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, current_channel: 0, last_exec: String::new(), header_ring: std::collections::VecDeque::new(), suspicious_headers: None, bad_semaphore: None, long_runs: Vec::new(), copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -272,10 +283,15 @@ impl Nv2a {
             let mut budget = 1_000_000; // a runaway jump loop must not hang the emulator
             while at != kick.to && budget > 0 {
                 budget -= 1;
-                let Some(header) = mem.read_u32(buffer.wrapping_add(at)) else { break };
+                let Some(header) = mem.read_u32(buffer.wrapping_add(at)) else {
+                    self.last_exec = format!("stopped: couldn't read the command at {at:#x} (kick {:#x}..{:#x})", kick.from, kick.to);
+                    break;
+                };
                 at = at.wrapping_add(4);
                 if header & 0xE000_0003 == 0x2000_0000 {
                     at = header & 0x1FFF_FFFC; // jump
+                } else if header & 3 == 1 {
+                    at = header & !3; // new-style jump (the ring buffer wrapping back to its start)
                 } else if header & 3 == 2 {
                     return_to = Some(at);
                     at = header & 0xFFFF_FFFC; // call
@@ -285,37 +301,75 @@ impl Nv2a {
                     }
                 } else {
                     let count = (header >> 18) & 0x7FF;
+                    self.kelvin.cur_header = header;
+                    if self.header_ring.len() == 12 {
+                        self.header_ring.pop_front();
+                    }
+                    self.header_ring.push_back((header, at.wrapping_sub(4)));
+                    if count > 1500 && self.suspicious_headers.is_none() {
+                        self.suspicious_headers = Some(self.header_ring.iter().copied().collect());
+                    }
                     let subchannel = (header >> 13) & 7;
                     let mut method = header & 0x1FFC;
-                    let increasing = header & 0x4000_0000 == 0;
+                    // The vertex-data ports (element16, element32, inline array) take a burst of words at one
+                    // address whatever the header says: their method numbers must not creep up into the
+                    // registers beside them (index data once landed on the semaphore registers).
+                    let increasing = header & 0x4000_0000 == 0 && !(0x1800..0x1900).contains(&method);
+                    if count > 16 && self.long_runs.len() < 14 && !self.long_runs.iter().any(|h| *h & 0xFFFF_FFFF == header) {
+                        self.long_runs.push(header);
+                    }
                     for _ in 0..count {
-                        let Some(data) = mem.read_u32(buffer.wrapping_add(at)) else { break };
+                        let Some(data) = mem.read_u32(buffer.wrapping_add(at)) else {
+                            self.last_exec = format!("stopped: couldn't read data at {at:#x}");
+                            break;
+                        };
                         at = at.wrapping_add(4);
                         self.method(mem, kick.channel, subchannel, method, data);
                         if increasing {
-                            method += 4;
+                            // The vertex-data ports (0x1800 and up) swallow the rest of a burst: an
+                            // increasing run that reaches 0x1800 (index data after a Begin) stays there.
+                            if !(0x1800..0x1900).contains(&method) {
+                                method += 4;
+                            }
                         }
                     }
                 }
             }
+            if budget == 0 {
+                self.last_exec = format!("stopped: ran out of budget at {at:#x} (kick {:#x}..{:#x})", kick.from, kick.to);
+            } else if at == kick.to {
+                self.last_exec = format!("ok: kick {:#x}..{:#x} done", kick.from, kick.to);
+            }
         }
     }
 
-    /// The class (kind of engine object) behind a handle, from the object table; 0 if unknown.
-    fn class_of(&self, handle: u32) -> u32 {
+    /// Finds the instance-memory offset of the object a handle names on the current channel (handles
+    /// are per channel: the kernel and the game both use small numbers like 8). Falls back to any
+    /// channel's object when the current one has none.
+    fn find_object(&self, handle: u32) -> Option<u32> {
         let pramin = |offset: u32| self.regs.get(&(PRAMIN_BASE + offset)).copied().unwrap_or(0);
         let ramht = self.ramht_register();
         let table = ((ramht >> 12) & 0x1F) << 12;
         let size = 1u32 << (((ramht >> 16) & 3) + 12);
+        let mut any = None;
         let mut at = 0;
         while at < size {
             let (h, ctx) = (pramin(table + at), pramin(table + at + 4));
             if h == handle && ctx != 0 {
-                return pramin((ctx & 0xFFFF) << 4) & 0xFF;
+                let object = (ctx & 0xFFFF) << 4;
+                if (ctx >> 24) & 0x1F == self.current_channel {
+                    return Some(object);
+                }
+                any.get_or_insert(object);
             }
             at += 8;
         }
-        0
+        any
+    }
+
+    /// The class (kind of engine object) behind a handle, from the object table; 0 if unknown.
+    fn class_of(&self, handle: u32) -> u32 {
+        self.find_object(handle).map_or(0, |o| self.reg(PRAMIN_BASE + o) & 0xFF)
     }
 
     /// Finds where the memory window ("context DMA" object) named by `handle` starts.
@@ -331,31 +385,28 @@ impl Nv2a {
         (0..count).map(|i| format!("{:x}", self.regs.get(&(PRAMIN_BASE + offset + i * 4)).copied().unwrap_or(0))).collect()
     }
 
+    /// A register's stored value (for reports).
+    pub fn reg(&self, offset: u32) -> u32 {
+        self.regs.get(&offset).copied().unwrap_or(0)
+    }
+
     /// The RAMHT register (hash table position), for reports.
     pub fn ramht_register(&self) -> u32 {
         self.regs.get(&0x0000_2210).copied().unwrap_or(0)
+    }
+
+    /// The three words of the memory-window object behind `handle` (flags and adjust, limit, address
+    /// and flags), for reports.
+    pub fn dma_object_words(&self, handle: u32) -> Option<[u32; 3]> {
+        let o = self.find_object(handle)?;
+        Some([self.reg(PRAMIN_BASE + o), self.reg(PRAMIN_BASE + o + 4), self.reg(PRAMIN_BASE + o + 8)])
     }
 
     pub fn dma_base(&self, _mem: &dyn crate::memory::GuestMemory, handle: u32) -> u32 {
         if handle == 0 {
             return 0;
         }
-        // Instance memory is reached through a 1 MB window of the register space
-        // (PRAMIN, at 0x700000), which this model stores like any other register.
-        let pramin = |offset: u32| self.regs.get(&(PRAMIN_BASE + offset)).copied().unwrap_or(0);
-        let ramht = self.ramht_register();
-        let table = ((ramht >> 12) & 0x1F) << 12;
-        let size = 1u32 << (((ramht >> 16) & 3) + 12);
-        let mut at = 0;
-        while at < size {
-            let (h, ctx) = (pramin(table + at), pramin(table + at + 4));
-            if h == handle && ctx != 0 {
-                let object = (ctx & 0xFFFF) << 4;
-                return pramin(object + 8) & !0xFFF;
-            }
-            at += 8;
-        }
-        0
+        self.find_object(handle).map_or(0, |o| self.reg(PRAMIN_BASE + o + 8) & !0xFFF)
     }
 
     /// The image-blit engine (class 0x9F): copies a rectangle between the surfaces named in the 2D
@@ -421,6 +472,7 @@ impl Nv2a {
     }
 
     fn method(&mut self, mem: &mut dyn crate::memory::GuestMemory, channel: u32, subchannel: u32, method: u32, data: u32) {
+        self.current_channel = channel;
         *self.method_counts.entry(method).or_insert(0) += 1;
         if self.commands.len() < 300 {
             self.commands.push((channel, method | (subchannel << 16), data));
@@ -442,6 +494,9 @@ impl Nv2a {
         }
         if is_3d && method == crate::kelvin::BACK_END_WRITE_SEMAPHORE_RELEASE {
             self.kelvin.semaphore_base = self.dma_base(mem, self.kelvin.semaphore_handle);
+            if self.kelvin.semaphore_base >= 0x0400_0000 && self.bad_semaphore.is_none() {
+                self.bad_semaphore = Some((channel, self.kelvin.semaphore_handle, self.dma_object_words(self.kelvin.semaphore_handle), self.find_object(self.kelvin.semaphore_handle)));
+            }
         }
         // Method 0 on any subchannel binds an object to it; remember what kind it is.
         if method == 0 {

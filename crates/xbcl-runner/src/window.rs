@@ -306,6 +306,7 @@ fn run_command(c: Command, frame: Option<&Frame>) {
             RESULT.store(1, Ordering::SeqCst);
         }
         Command::Log(t) => control::log(&t),
+        Command::Threads => control::request_sample(),
     }
 }
 
@@ -341,7 +342,7 @@ pub fn run(title: &str, mut frame: impl FnMut(bool) -> Option<Frame>, mut pad: i
             instance: 0,
             icon: 0,
             cursor: LoadCursorA(0, 32512),
-            background: 0,
+            background: GetStockObject(4), // black, so nothing odd shows before the first picture
             menu_name: std::ptr::null(),
             class_name: class.as_ptr(),
             icon_small: 0,
@@ -429,7 +430,7 @@ pub fn run(title: &str, mut frame: impl FnMut(bool) -> Option<Frame>, mut pad: i
                 shown += 1;
             }
             if fps_at.elapsed() >= Duration::from_secs(1) {
-                let t = if s.show_fps { cstr(&format!("{title} - {shown} fps")) } else { cstr(title) };
+                let t = if last_frame.is_none() { cstr(&format!("{title} - starting up, the first picture takes a minute")) } else if s.show_fps { cstr(&format!("{title} - {shown} fps")) } else { cstr(title) };
                 SetWindowTextA(hwnd, t.as_ptr());
                 for line in stats() {
                     control::log(&format!("{line}, {shown} fps"));
@@ -440,6 +441,7 @@ pub fn run(title: &str, mut frame: impl FnMut(bool) -> Option<Frame>, mut pad: i
             let pause = if s.fps_limit == 0 { 1 } else { 1000 / u64::from(s.fps_limit) };
             std::thread::sleep(Duration::from_millis(pause));
         }
+        control::log(&format!("player stopping: window closed={}, run finished={}, restart asked={}", closed(), done(), RESULT.load(Ordering::SeqCst) == 1));
         if DIALOG.load(Ordering::SeqCst) != 0 {
             DestroyWindow(DIALOG.load(Ordering::SeqCst));
         }
@@ -581,7 +583,7 @@ unsafe fn open_settings(owner: isize) {
     let mut o = Rect::default();
     GetWindowRect(owner, &mut o);
     let title = cstr("Video settings");
-    let hwnd = CreateWindowExA(0, class.as_ptr(), title.as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, o.left + 40, o.top + 40, r.right - r.left, r.bottom - r.top, owner, 0, 0, std::ptr::null());
+    let hwnd = CreateWindowExA(0, class.as_ptr(), title.as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, o.right + 8, o.top, r.right - r.left, r.bottom - r.top, owner, 0, 0, std::ptr::null());
     DIALOG.store(hwnd, Ordering::SeqCst);
     control::log("settings box opened");
 }

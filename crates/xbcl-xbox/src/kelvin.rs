@@ -209,6 +209,13 @@ pub struct Kelvin {
     pub clears: u64,
     /// How many clears touched depth, and how many touched colour.
     pub z_clears: u64,
+    /// The last 40 methods, and a copy taken the first time the game set a semaphore offset past the
+    /// end of its 32-byte semaphore area.
+    trail: std::collections::VecDeque<(u32, u32)>,
+    pub odd_offset_trail: Option<Vec<(u32, u32)>>,
+    /// The command header being executed, and the one in force when the odd offset appeared.
+    pub cur_header: u32,
+    pub odd_header: u32,
     /// Primitive types begun, with counts (5 triangles, 6 strip, 7 fan, 8 quads, 9 quad strip, 10 polygon...).
     pub primitives_seen: std::collections::BTreeMap<u32, u64>,
     pub color_clears: u64,
@@ -243,6 +250,14 @@ impl Kelvin {
 
     /// One method call from the command stream.
     pub fn method(&mut self, mem: &mut dyn GuestMemory, method: u32, data: u32) {
+        if self.trail.len() == 40 {
+            self.trail.pop_front();
+        }
+        self.trail.push_back((method, data));
+        if method == SET_SEMAPHORE_OFFSET && data >= 0x1000 && self.odd_offset_trail.is_none() {
+            self.odd_offset_trail = Some(self.trail.iter().copied().collect());
+            self.odd_header = self.cur_header;
+        }
         if self.first_draw.is_none() {
             if self.recent_methods.len() == 400 {
                 self.recent_methods.pop_front();

@@ -88,6 +88,7 @@ struct Runtime {
     native_ids: Mutex<HashMap<u32, u32>>,
     calls: AtomicU64,
     failed_total: AtomicU64,
+    opened_total: AtomicU64,
     /// Ids for DPC worker threads (kept far from the game's own thread ids).
     next_dpc_id: AtomicU32,
     /// The game's TLS template: (first byte, one past the last, zero-fill bytes after).
@@ -295,6 +296,13 @@ fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
         Outcome::Return(v) if name.starts_with("Nt") || name.starts_with("Io") => *v >= 0xC000_0000,
         _ => false,
     };
+    if !failed && matches!(name, "NtCreateFile" | "NtOpenFile") && matches!(out, Outcome::Return(0)) {
+        if let Some(p) = object_name(argv.get(2).copied().unwrap_or(0)) {
+            if rt.opened_total.fetch_add(1, Ordering::Relaxed) < 400 {
+                crate::control::log(&format!("opened: {p}"));
+            }
+        }
+    }
     if failed {
         rt.failed_total.fetch_add(1, Ordering::Relaxed);
         if rt.failed_total.load(Ordering::Relaxed) <= 300 {
@@ -685,6 +693,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         native_ids: Mutex::new(HashMap::new()),
         calls: AtomicU64::new(0),
         failed_total: AtomicU64::new(0),
+        opened_total: AtomicU64::new(0),
         next_dpc_id: AtomicU32::new(0x1000),
         tls_template,
         gpu: Mutex::new(xbcl_xbox::nv2a::Nv2a::new()),
@@ -784,28 +793,8 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
             },
             |pad| rt.peripherals.lock().unwrap_or_else(|e| e.into_inner()).set_pad(pad),
             || rt.stop.lock().unwrap_or_else(|e| e.into_inner()).is_some() || started.elapsed() >= Duration::from_secs(seconds),
-            || {
-                let mut lines = Vec::new();
-                if let Ok(g) = rt.gpu.try_lock() {
-                    let (_, _, w, h) = g.kelvin.last_target;
-                    let runs: Vec<String> = g.kelvin.recent_runs.iter().rev().take(6).map(|r| format!("[{:.0},{:.0}..{:.0},{:.0} n{} blend={} rgba=({:.2},{:.2},{:.2},{:.2})]", r.0, r.1, r.2, r.3, r.4, r.6, r.7[0], r.7[1], r.7[2], r.7[3])).collect();
-                    let mut ign: Vec<_> = g.kelvin.ignored.iter().collect();
-                    ign.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m));
-                    lines.push(format!("ignored 3D methods (top): {}", ign.iter().take(14).map(|(m, c)| format!("{m:#x}x{c}")).collect::<Vec<_>>().join(" ")));
-                    lines.push(format!("primitive types drawn: {:?}", g.kelvin.primitives_seen));
-                    lines.push(format!("draws (newest first): {}", runs.join(" ")));
-                    lines.push(format!("gpu: {} triangles drawn ({} skipped, {} culled), {} draws, {} clears ({} depth, {} colour), target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.skipped_culled, g.kelvin.draw_calls, g.kelvin.clears, g.kelvin.z_clears, g.kelvin.color_clears));
-                }
-                let failed = rt.failed_total.load(Ordering::Relaxed);
-                lines.push(format!("kernel: {} calls, {} failed", rt.calls.load(Ordering::Relaxed), failed));
-                {
-                    let t = rt.thread_doing.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut ids: Vec<_> = t.keys().copied().filter(|i| *i < 0x1000).collect();
-                    ids.sort();
-                    lines.push(format!("threads: {}", ids.iter().map(|i| format!("t{i} {}", t[i])).collect::<Vec<_>>().join("; ")));
-                }
-                lines
-            },        );
+            || stats_lines(rt),
+        );
         rt.stop(Stop::Closed);
     }
     let rt = RUNTIME.get().expect("runtime");
@@ -880,6 +869,9 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         }
     }
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: samples done"); }
+    for line in stats_lines(rt) {
+        let _ = writeln!(out, "Diagnostics: {line}");
+    }
     let _ = writeln!(out, "Kernel calls made: {}", rt.calls.load(Ordering::Relaxed));
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("locking gpu"); }
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: gpu section"); }
@@ -1421,4 +1413,60 @@ impl Device for xbcl_xbox::peripherals::Peripherals {
     fn write(&mut self, addr: u32, size: u8, value: u32) {
         xbcl_xbox::peripherals::Peripherals::write(self, addr, size, value)
     }
+}
+
+/// The statistics and diagnostics lines the player logs once a second (and the report prints at the end).
+fn stats_lines(rt: &Runtime) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Ok(g) = rt.gpu.try_lock() {
+            let (_, _, w, h) = g.kelvin.last_target;
+            let runs: Vec<String> = g.kelvin.recent_runs.iter().rev().take(6).map(|r| format!("[{:.0},{:.0}..{:.0},{:.0} n{} blend={} rgba=({:.2},{:.2},{:.2},{:.2})]", r.0, r.1, r.2, r.3, r.4, r.6, r.7[0], r.7[1], r.7[2], r.7[3])).collect();
+            let mut ign: Vec<_> = g.kelvin.ignored.iter().collect();
+            ign.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m));
+            lines.push(format!("ignored 3D methods (top): {}", ign.iter().take(14).map(|(m, c)| format!("{m:#x}x{c}")).collect::<Vec<_>>().join(" ")));
+            lines.push(format!("primitive types drawn: {:?}", g.kelvin.primitives_seen));
+            lines.push(format!("draws (newest first): {}", runs.join(" ")));
+            lines.push(format!("last semaphore releases (offset, value): {:x?}; total {}", &g.kelvin.semaphore_log[g.kelvin.semaphore_log.len().saturating_sub(6)..], g.kelvin.semaphore_log.len()));
+            {
+                let mut distinct: Vec<(u32, usize, u32, u32)> = Vec::new();
+                for (i, (o, v)) in g.kelvin.semaphore_log.iter().enumerate() {
+                    match distinct.iter_mut().find(|d| d.0 == *o) {
+                        Some(d) => { d.1 += 1; d.3 = *v; }
+                        None => distinct.push((*o, 1, i as u32, *v)),
+                    }
+                }
+                lines.push(format!("semaphore offsets used (offset, releases, first at release #, last value): {:x?}", distinct));
+            }
+            lines.push(format!("first semaphore outside RAM (channel, handle, object words, object offset): {:x?}", g.bad_semaphore));
+            lines.push(format!("headers before the first suspiciously long run (header, offset): {:x?}", g.suspicious_headers));
+            lines.push(format!("semaphore context handle {:#x} -> object words {:x?}", g.kelvin.semaphore_handle, g.dma_object_words(g.kelvin.semaphore_handle)));
+            if let Some(t) = &g.kelvin.odd_offset_trail {
+                lines.push(format!("run header {:#x}; methods leading to the first odd semaphore offset: {}", g.kelvin.odd_header, t.iter().map(|(m, d)| format!("{m:x}={d:x}")).collect::<Vec<_>>().join(" ")));
+            }
+            lines.push(format!("distinct long command headers (count>16): {:x?}", g.long_runs));
+            lines.push(format!("command stream: {} kicks, last PUT {:?}, GET reg {:#x}; {}", g.kick_count, g.last_put[0], g.reg(0x0080_0044), g.last_exec));
+            lines.push(format!("gpu: {} triangles drawn ({} skipped, {} culled), {} draws, {} clears ({} depth, {} colour), target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.skipped_culled, g.kelvin.draw_calls, g.kelvin.clears, g.kelvin.z_clears, g.kelvin.color_clears));
+        }
+        if crate::control::take_sample_request() {
+            let ids: Vec<(u32, u32)> = rt.native_ids.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&a, &b)| (a, b)).collect();
+            for (guest, native) in ids {
+                if let Some(r) = sample_regs(native) {
+                    lines.push(format!("thread t{guest} is at {} (eax={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x})", rt.where_is(r[46]), r[44], r[43], r[42], r[40], r[39]));
+                }
+            }
+        }
+        let failed = rt.failed_total.load(Ordering::Relaxed);
+        lines.push(format!("kernel: {} calls, {} failed", rt.calls.load(Ordering::Relaxed), failed));
+        {
+            let r = rt.recent.lock().unwrap_or_else(|e| e.into_inner());
+            let tail: Vec<String> = r.iter().rev().take(14).map(|l| l.split('(').next().unwrap_or(l).to_string()).collect();
+            lines.push(format!("latest calls (newest first): {}", tail.join(" ")));
+        }
+        {
+            let t = rt.thread_doing.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ids: Vec<_> = t.keys().copied().filter(|i| *i < 0x1000).collect();
+            ids.sort();
+            lines.push(format!("threads: {}", ids.iter().map(|i| format!("t{i} {}", t[i])).collect::<Vec<_>>().join("; ")));
+        }
+    lines
 }

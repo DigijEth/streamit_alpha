@@ -19,6 +19,7 @@ To read or change things while it runs (for a person, a script or Claude), use t
 | `screenshot <file>` | save the current picture as a PNG |
 | `restart` | save and relaunch the player |
 | `log <text>` | add a line to the log |
+| `threads` | log where every game thread is executing (on the next statistics tick) |
 
 Setting names: `window_scale`, `filter` (smooth/sharp), `keep_aspect`, `fps_limit`, `show_fps`,
 `debug_view` (normal/textures/vertex_colors/raw_surface), `amd.device`
