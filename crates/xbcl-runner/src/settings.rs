@@ -28,6 +28,13 @@ pub enum DebugView {
     RawSurface,
 }
 
+/// The folder the settings, log and command files live in: beside the real program. (When the
+/// launcher runs a temporary copy of itself to dodge an address clash, it sets `XBCL_HOME` so the
+/// copy still uses the original folder.)
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("XBCL_HOME").map(PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))).unwrap_or_default()
+}
+
 /// Which handheld the AMD tab tunes for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handheld {
@@ -89,6 +96,11 @@ pub struct VideoSettings {
     pub fps_limit: u32,
     pub show_fps: bool,
     pub debug_view: DebugView,
+    /// Experiment switches (see `kelvin::DEBUG_FLAGS`).
+    pub flip_winding: bool,
+    pub no_cull: bool,
+    pub no_depth: bool,
+    pub no_viewport_origin: bool,
     pub amd: VendorSettings,
     pub handheld: HandheldSettings,
     pub nvidia: VendorSettings,
@@ -96,7 +108,7 @@ pub struct VideoSettings {
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { window_scale: 1.0, filter: Filter::Smooth, keep_aspect: true, fps_limit: 60, show_fps: true, debug_view: DebugView::Normal, amd: VendorSettings::default(), handheld: HandheldSettings::default(), nvidia: VendorSettings::default() }
+        Self { window_scale: 1.0, filter: Filter::Smooth, keep_aspect: true, fps_limit: 60, show_fps: true, debug_view: DebugView::Normal, flip_winding: false, no_cull: false, no_depth: false, no_viewport_origin: false, amd: VendorSettings::default(), handheld: HandheldSettings::default(), nvidia: VendorSettings::default() }
     }
 }
 
@@ -125,7 +137,7 @@ pub fn classify_machine(product: &str) -> Option<Handheld> {
 impl VideoSettings {
     /// Where the file lives: beside the running program.
     pub fn default_path() -> PathBuf {
-        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("xbcl-video.ini"))).unwrap_or_else(|| PathBuf::from("xbcl-video.ini"))
+        home_dir().join("xbcl-video.ini")
     }
 
     /// Sets one setting by its file name. The error says what was wrong, for the debug console.
@@ -153,6 +165,10 @@ impl VideoSettings {
                     _ => return Err(bad()),
                 }
             }
+            "debug.flip_winding" => self.flip_winding = parse_bool(v).ok_or_else(bad)?,
+            "debug.no_cull" => self.no_cull = parse_bool(v).ok_or_else(bad)?,
+            "debug.no_depth" => self.no_depth = parse_bool(v).ok_or_else(bad)?,
+            "debug.no_viewport_origin" => self.no_viewport_origin = parse_bool(v).ok_or_else(bad)?,
             "amd.use_vulkan" => self.amd.use_vulkan = parse_bool(v).ok_or_else(bad)?,
             "amd.prefer_this_gpu" => self.amd.prefer_this_gpu = parse_bool(v).ok_or_else(bad)?,
             "amd.upscaler" => self.amd.upscaler = parse_bool(v).ok_or_else(bad)?,
@@ -196,7 +212,7 @@ impl VideoSettings {
     pub fn to_text(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "window_scale={}\nfilter={}\nkeep_aspect={}\nfps_limit={}\nshow_fps={}\ndebug_view={}\namd.use_vulkan={}\namd.prefer_this_gpu={}\namd.upscaler={}\namd.device={}\namd.power={}\namd.tdp_watts={}\nnvidia.use_vulkan={}\nnvidia.prefer_this_gpu={}\nnvidia.upscaler={}\n",
+            "window_scale={}\nfilter={}\nkeep_aspect={}\nfps_limit={}\nshow_fps={}\ndebug_view={}\ndebug.flip_winding={}\ndebug.no_cull={}\ndebug.no_depth={}\ndebug.no_viewport_origin={}\namd.use_vulkan={}\namd.prefer_this_gpu={}\namd.upscaler={}\namd.device={}\namd.power={}\namd.tdp_watts={}\nnvidia.use_vulkan={}\nnvidia.prefer_this_gpu={}\nnvidia.upscaler={}\n",
             self.window_scale,
             if self.filter == Filter::Sharp { "sharp" } else { "smooth" },
             b(self.keep_aspect),
@@ -208,6 +224,10 @@ impl VideoSettings {
                 DebugView::VertexColors => "vertex_colors",
                 DebugView::RawSurface => "raw_surface",
             },
+            b(self.flip_winding),
+            b(self.no_cull),
+            b(self.no_depth),
+            b(self.no_viewport_origin),
             b(self.amd.use_vulkan),
             b(self.amd.prefer_this_gpu),
             b(self.amd.upscaler),

@@ -64,6 +64,11 @@ pub const SET_ALPHA_FUNC: u32 = 0x33C;
 pub const SET_ALPHA_REF: u32 = 0x340;
 pub const SET_BLEND_FUNC_SFACTOR: u32 = 0x344;
 pub const SET_BLEND_FUNC_DFACTOR: u32 = 0x348;
+/// Face culling: which faces to drop (0x404 front, 0x405 back, 0x408 both), which winding is the
+/// front (0x900 clockwise, 0x901 counter-clockwise), and the on/off switch.
+pub const SET_CULL_FACE: u32 = 0x39C;
+pub const SET_FRONT_FACE: u32 = 0x3A0;
+pub const SET_CULL_FACE_ENABLE: u32 = 0x3A4;
 pub const SET_DEPTH_TEST_ENABLE: u32 = 0x30C;
 pub const SET_DEPTH_FUNC: u32 = 0x354;
 pub const SET_DEPTH_MASK: u32 = 0x35C;
@@ -82,6 +87,8 @@ pub const SET_CONTEXT_DMA_SEMAPHORE: u32 = 0x1A4;
 
 /// The video debugger's view switch: what the pixel stage outputs instead of the normal picture.
 pub static DEBUG_VIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Experiment switches for the video debugger: bit 0 flips the front-face winding, bit 1 turns culling off.
+pub static DEBUG_FLAGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub const DEBUG_TEXTURES: u8 = 1;
 pub const DEBUG_VERTEX_COLORS: u8 = 2;
 
@@ -148,6 +155,9 @@ pub struct Kelvin {
     alpha_ref: u32,
     blend_src: u32,
     blend_dst: u32,
+    cull_enable: bool,
+    cull_face: u32,
+    front_face: u32,
     depth_test: bool,
     depth_func: u32,
     depth_write: bool,
@@ -177,7 +187,7 @@ pub struct Kelvin {
     /// Bounding boxes (min x, min y, max x, max y, vertex count) of the last few primitive runs, in window units.
     /// Distinct combiner programs seen (formatted words) with the pixels drawn under each.
     pub combiner_use: std::collections::BTreeMap<String, u64>,
-    pub recent_runs: std::collections::VecDeque<(f32, f32, f32, f32, usize, u32)>,
+    pub recent_runs: std::collections::VecDeque<(f32, f32, f32, f32, usize, u32, bool, [f32; 4])>,
     /// Texture colour formats sampled, with how many samples each (and how many were unsupported).
     pub formats_sampled: std::cell::RefCell<std::collections::BTreeMap<(u32, bool), u64>>,
     /// Pixels written per colour-surface address, to see where a game really draws.
@@ -185,6 +195,7 @@ pub struct Kelvin {
     pub triangles_skipped: u64,
     /// Why triangles were skipped: behind the camera (w <= 0), degenerate, off-screen.
     pub skipped_behind: u64,
+    pub skipped_culled: u64,
     pub skipped_degenerate: u64,
     pub skipped_offscreen: u64,
     /// A description of the first draw call, for reports.
@@ -196,6 +207,11 @@ pub struct Kelvin {
     pub draw_calls: u64,
     pub vertices_seen: u64,
     pub clears: u64,
+    /// How many clears touched depth, and how many touched colour.
+    pub z_clears: u64,
+    /// Primitive types begun, with counts (5 triangles, 6 strip, 7 fan, 8 quads, 9 quad strip, 10 polygon...).
+    pub primitives_seen: std::collections::BTreeMap<u32, u64>,
+    pub color_clears: u64,
     /// Every semaphore release performed, as (offset, value), oldest first.
     pub semaphore_log: Vec<(u32, u32)>,
     /// Methods we saw but don't act on yet, with how often (to prioritise).
@@ -277,6 +293,9 @@ impl Kelvin {
                 self.element(mem, data);
             }
             SET_BEGIN_END => {
+                if data != 0 {
+                    *self.primitives_seen.entry(data).or_insert(0) += 1;
+                }
                 // A "begin" (non-zero) starts collecting vertices; the matching "end" (zero)
                 // draws them all at once. Games split one big mesh into many draw calls of at
                 // most 256 vertices, and a triangle can straddle two of them, so the assembly
@@ -288,6 +307,9 @@ impl Kelvin {
             }
             SET_TRANSFORM_EXECUTION_MODE => self.exec_mode = data,
             SET_DEPTH_TEST_ENABLE => self.depth_test = data != 0,
+            SET_CULL_FACE_ENABLE => self.cull_enable = data != 0,
+            SET_CULL_FACE => self.cull_face = data,
+            SET_FRONT_FACE => self.front_face = data,
             SET_ALPHA_TEST_ENABLE => self.alpha_test = data != 0,
             SET_BLEND_ENABLE => self.blend = data != 0,
             SET_ALPHA_FUNC => self.alpha_func = data,
@@ -381,6 +403,19 @@ impl Kelvin {
         out
     }
 
+    /// Moves a vertex program's output so the middle of the picture lands in the middle of the
+    /// viewport. The programs end with `ndc * scale + offset`, and the offset the dashboard sends
+    /// is only the half-pixel nudge (0.53), so on its own everything lands around the top-left
+    /// corner; the chip adds the viewport centre, which for a full-surface viewport is the scale
+    /// itself (found by experiment: with this the dashboard fills the screen correctly).
+    /// Debug flag bit 3 turns it off.
+    fn apply_viewport_origin(&self, out: &mut crate::vsh::Output) {
+        if DEBUG_FLAGS.load(std::sync::atomic::Ordering::Relaxed) & 8 == 0 {
+            out.o[0][0] += self.vp.constants[58][0].abs();
+            out.o[0][1] += self.vp.constants[58][1].abs();
+        }
+    }
+
     /// Whether vertices go through the chip's built-in fixed-function transform (the
     /// low two bits of the execution mode are 0) rather than a program the game uploaded.
     fn fixed_function(&self) -> bool {
@@ -462,7 +497,13 @@ impl Kelvin {
         for (a, slot) in inputs.iter_mut().enumerate() {
             *slot = self.fetch(mem, a, index);
         }
-        let out = if self.fixed_function() { self.fixed_function_vertex(&inputs) } else { self.vp.run(&inputs) };
+        let out = if self.fixed_function() {
+            self.fixed_function_vertex(&inputs)
+        } else {
+            let mut o = self.vp.run(&inputs);
+            self.apply_viewport_origin(&mut o);
+            o
+        };
         self.pending.push(out);
     }
 
@@ -480,7 +521,9 @@ impl Kelvin {
                 if self.fixed_function() {
                     self.fixed_function_vertex(&inputs)
                 } else {
-                    self.vp.run(&inputs)
+                    let mut o = self.vp.run(&inputs);
+                    self.apply_viewport_origin(&mut o);
+                    o
                 }
             })
             .collect();
@@ -504,7 +547,7 @@ impl Kelvin {
         if !outputs.is_empty() {
             let xs = outputs.iter().map(|o| o.o[0][0]);
             let ys = outputs.iter().map(|o| o.o[0][1]);
-            let b = (xs.clone().fold(f32::MAX, f32::min), ys.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max), ys.fold(f32::MIN, f32::max), outputs.len(), self.primitive);
+            let b = (xs.clone().fold(f32::MAX, f32::min), ys.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max), ys.fold(f32::MIN, f32::max), outputs.len(), self.primitive, self.blend, outputs[0].o[3]);
             if self.recent_runs.len() == 40 {
                 self.recent_runs.pop_front();
             }
@@ -537,6 +580,22 @@ impl Kelvin {
         let p: [(f32, f32); 3] = std::array::from_fn(|i| (v[i].o[0][0], v[i].o[0][1]));
         let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[2].0 - p[0].0) * (p[1].1 - p[0].1);
         let (width, height) = self.size();
+        // Face culling. On screen (y points down) a positive area is a clockwise triangle.
+        let flags = DEBUG_FLAGS.load(std::sync::atomic::Ordering::Relaxed);
+        if self.cull_enable && flags & 2 == 0 && area != 0.0 {
+            let clockwise = area > 0.0;
+            let front = if (self.front_face == 0x901) != (flags & 1 != 0) { !clockwise } else { clockwise };
+            let culled = match self.cull_face {
+                0x404 => front,
+                0x408 => true,
+                _ => !front,
+            };
+            if culled {
+                self.triangles_skipped += 1;
+                self.skipped_culled += 1;
+                return;
+            }
+        }
         if area == 0.0 || !area.is_finite() || width == 0 || height == 0 {
             self.triangles_skipped += 1;
             self.skipped_degenerate += 1;
@@ -575,7 +634,7 @@ impl Kelvin {
                 // Depth: the vertex programs put z/w in window units (0 near .. 2^24-1 far for a
                 // 24-bit buffer; 2^16-1 for 16-bit).
                 let z = (w0 * zs[0] + w1 * zs[1] + w2 * zs[2]).clamp(0.0, 16_777_215.0);
-                if self.depth_test && self.zeta_pitch != 0 {
+                if self.depth_test && self.zeta_pitch != 0 && DEBUG_FLAGS.load(std::sync::atomic::Ordering::Relaxed) & 4 == 0 {
                     let (bytes, zmax) = if self.zeta_is_16_bit() { (2u32, 65_535.0f32) } else { (4, 16_777_215.0) };
                     let zv = if bytes == 2 { (z / 256.0).min(zmax) } else { z } as u32;
                     let at = RAM_WINDOW.wrapping_add(self.zeta_offset).wrapping_add(y as u32 * self.zeta_pitch + x as u32 * bytes);
@@ -680,6 +739,12 @@ impl Kelvin {
     /// stencil clears (bits 0-1) have nothing to clear until depth testing exists.
     fn clear(&mut self, mem: &mut dyn GuestMemory, what: u32) {
         self.clears += 1;
+        if what & 3 != 0 {
+            self.z_clears += 1;
+        }
+        if what & 0xF0 != 0 {
+            self.color_clears += 1;
+        }
         // Depth (bit 0) and stencil (bit 1): fill the zeta surface with the clear value.
         if what & 3 != 0 && self.zeta_pitch != 0 {
             let (width, height) = self.size();

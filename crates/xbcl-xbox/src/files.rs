@@ -195,6 +195,9 @@ impl Kernel {
     /// `C:`, `Y:`, `X:` and `T:` to partitions and folders), so such a path is resolved through
     /// the link when one exists; otherwise the letter is a plain drive.
     fn to_vfs(&self, path: &str) -> Result<String, ()> {
+        // Games mix / and \ freely; the file layer only knows \.
+        let normalised = path.replace('/', "\\");
+        let path = normalised.as_str();
         if is_drive_path(path) {
             let link = format!("\\??\\{}", &path[..2]);
             if self.namespace.link_exists(&link) {

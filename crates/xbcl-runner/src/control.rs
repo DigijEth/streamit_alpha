@@ -74,7 +74,7 @@ fn with_log<R>(f: impl FnOnce(&mut Log) -> R) -> R {
         lines: VecDeque::new(),
         total: 0,
         started: Instant::now(),
-        file: std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("xbcl-debug.log"))),
+        file: Some(crate::settings::home_dir().join("xbcl-debug.log")),
     });
     f(log)
 }
@@ -117,7 +117,7 @@ pub fn log_clear() {
 
 /// Where the hook's command file is.
 pub fn command_path() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("xbcl-command.txt"))).unwrap_or_else(|| PathBuf::from("xbcl-command.txt"))
+    crate::settings::home_dir().join("xbcl-command.txt")
 }
 
 /// Takes the commands waiting in the hook file (emptying it); bad lines are reported in the log.

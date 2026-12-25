@@ -402,6 +402,7 @@ pub fn run(title: &str, mut frame: impl FnMut(bool) -> Option<Frame>, mut pad: i
                 },
                 Ordering::Relaxed,
             );
+            xbcl_xbox::kelvin::DEBUG_FLAGS.store(u8::from(s.flip_winding) | (u8::from(s.no_cull) << 1) | (u8::from(s.no_depth) << 2) | (u8::from(s.no_viewport_origin) << 3), Ordering::Relaxed);
             let keys = KEYS.load(Ordering::SeqCst);
             if keys != last_keys {
                 last_keys = keys;
@@ -448,7 +449,7 @@ pub fn run(title: &str, mut frame: impl FnMut(bool) -> Option<Frame>, mut pad: i
     }
     // "Save & Restart": start the same program again with the same arguments, then let this one finish.
     if RESULT.load(Ordering::SeqCst) == 1 {
-        if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe) = std::env::var_os("XBCL_EXE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok()) {
             let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).env("XBCL_NO_SETTINGS_ON_START", "1").spawn();
         }
     }

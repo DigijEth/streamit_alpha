@@ -87,6 +87,7 @@ struct Runtime {
     /// Guest thread id -> Windows thread id, so the report can sample where a thread is.
     native_ids: Mutex<HashMap<u32, u32>>,
     calls: AtomicU64,
+    failed_total: AtomicU64,
     /// Ids for DPC worker threads (kept far from the game's own thread ids).
     next_dpc_id: AtomicU32,
     /// The game's TLS template: (first byte, one past the last, zero-fill bytes after).
@@ -287,12 +288,18 @@ fn dispatch_inner(ordinal: u32, args: *const u32) -> u64 {
     if let (true, Some(l)) = (name == "IoCreateSymbolicLink", &link) {
         rt.links.lock().unwrap_or_else(|e| e.into_inner()).push(format!("{} => {:?}", l.trim(), out));
     }
+    let failed_before = ();
+    let _ = failed_before;
     let failed = match &out {
         Outcome::Return(v) if (name.starts_with("Ex") || name.starts_with("Mm")) && name.contains("Allocate") => *v == 0,
         Outcome::Return(v) if name.starts_with("Nt") || name.starts_with("Io") => *v >= 0xC000_0000,
         _ => false,
     };
     if failed {
+        rt.failed_total.fetch_add(1, Ordering::Relaxed);
+        if rt.failed_total.load(Ordering::Relaxed) <= 300 {
+            crate::control::log(&format!("kernel call failed: [t{id}] {name}({shown}) -> {out:?}{path}"));
+        }
         let mut f = rt.failures.lock().unwrap_or_else(|e| e.into_inner());
         if f.len() < 40 {
             f.push(format!("[t{id}] {name}({shown}) -> {out:?}{path}"));
@@ -677,6 +684,7 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         thread_doing: Mutex::new(HashMap::new()),
         native_ids: Mutex::new(HashMap::new()),
         calls: AtomicU64::new(0),
+        failed_total: AtomicU64::new(0),
         next_dpc_id: AtomicU32::new(0x1000),
         tls_template,
         gpu: Mutex::new(xbcl_xbox::nv2a::Nv2a::new()),
@@ -780,10 +788,22 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let mut lines = Vec::new();
                 if let Ok(g) = rt.gpu.try_lock() {
                     let (_, _, w, h) = g.kelvin.last_target;
-                    lines.push(format!("gpu: {} triangles drawn ({} skipped), {} draws, {} clears, target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.draw_calls, g.kelvin.clears));
+                    let runs: Vec<String> = g.kelvin.recent_runs.iter().rev().take(6).map(|r| format!("[{:.0},{:.0}..{:.0},{:.0} n{} blend={} rgba=({:.2},{:.2},{:.2},{:.2})]", r.0, r.1, r.2, r.3, r.4, r.6, r.7[0], r.7[1], r.7[2], r.7[3])).collect();
+                    let mut ign: Vec<_> = g.kelvin.ignored.iter().collect();
+                    ign.sort_by_key(|(m, c)| (std::cmp::Reverse(**c), **m));
+                    lines.push(format!("ignored 3D methods (top): {}", ign.iter().take(14).map(|(m, c)| format!("{m:#x}x{c}")).collect::<Vec<_>>().join(" ")));
+                    lines.push(format!("primitive types drawn: {:?}", g.kelvin.primitives_seen));
+                    lines.push(format!("draws (newest first): {}", runs.join(" ")));
+                    lines.push(format!("gpu: {} triangles drawn ({} skipped, {} culled), {} draws, {} clears ({} depth, {} colour), target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.skipped_culled, g.kelvin.draw_calls, g.kelvin.clears, g.kelvin.z_clears, g.kelvin.color_clears));
                 }
-                let failed = rt.failures.lock().unwrap_or_else(|e| e.into_inner()).len();
+                let failed = rt.failed_total.load(Ordering::Relaxed);
                 lines.push(format!("kernel: {} calls, {} failed", rt.calls.load(Ordering::Relaxed), failed));
+                {
+                    let t = rt.thread_doing.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut ids: Vec<_> = t.keys().copied().filter(|i| *i < 0x1000).collect();
+                    ids.sort();
+                    lines.push(format!("threads: {}", ids.iter().map(|i| format!("t{i} {}", t[i])).collect::<Vec<_>>().join("; ")));
+                }
                 lines
             },        );
         rt.stop(Stop::Closed);

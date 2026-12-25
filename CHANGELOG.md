@@ -14,6 +14,18 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the yellow wash over the dashboard is fixed. Its vertex programs
+  end with `ndc * scale + offset` and the offset it sends is only the
+  half-pixel nudge, so every dashboard draw landed around the top-left corner and
+  the translucent layers piled up there. The chip adds the viewport centre, which
+  for a full-surface viewport equals the scale; XBCL now does the same, and the
+  dashboard renders with its real colours (green art on black). Also: face
+  culling (cull face, front face winding), `debug.*` experiment switches on the
+  hook (`flip_winding`, `no_cull`, `no_depth`, `no_viewport_origin`), the kernel
+  failure counter is uncapped and each failure is written to the console, the
+  log and settings stay beside the real program even when the launcher runs a
+  temporary copy, `/` and `\` are treated alike in game file paths, and the
+  stats line shows the primitive types drawn and the most-ignored GPU methods.
 - **Server:** the video debugger grew a **Console** tab (the log, with Copy,
   Save as... and Clear) and a control hook for tools: the log is also
   `xbcl-debug.log`, and commands (`set key=value`, `save`, `get`,

@@ -61,7 +61,9 @@ fn run_a_copy(args: &[String], attempt: u32) -> Option<i32> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.subsec_nanos();
     let copy = std::env::temp_dir().join(format!("xbcl-run32-{}-{attempt}-{nanos}.exe", std::process::id()));
     std::fs::copy(&me, &copy).ok()?;
-    let status = std::process::Command::new(&copy).args(args).env(RETRY_ENV, attempt.to_string()).status();
+    let home = me.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+    let home = std::env::var_os("XBCL_HOME").map(std::path::PathBuf::from).unwrap_or(home);
+    let status = std::process::Command::new(&copy).env("XBCL_HOME", &home).env("XBCL_EXE", std::env::var_os("XBCL_EXE").unwrap_or(me.clone().into_os_string())).args(args).env(RETRY_ENV, attempt.to_string()).status();
     let _ = std::fs::remove_file(&copy);
     status.ok().map(|s| s.code().unwrap_or(1))
 }
