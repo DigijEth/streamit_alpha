@@ -147,7 +147,9 @@ impl VertexProcessor {
                     }
                 }
             };
-            // The MAC result goes to a temporary; the ILU result to r1.
+            // The MAC result goes to the instruction's temporary. The ILU result goes to r1 when the MAC
+            // is also working, but when the MAC is idle (nop) it takes the instruction's temporary too:
+            // the dashboard's lighting code reads a second rsq back from r6 while an earlier one sits in r1.
             let mac_mask = field(w[3], 24, 4);
             let ilu_mask = field(w[3], 16, 4);
             let out_r = field(w[3], 20, 4) as usize;
@@ -159,7 +161,8 @@ impl VertexProcessor {
                 }
             }
             if ilu_op != 0 && ilu_mask != 0 {
-                write_mask(&mut temps[1], ilu, ilu_mask);
+                let target = if mac_op == 0 && out_r != 0xF && out_r != 12 { out_r } else { 1 };
+                write_mask(&mut temps[target], ilu, ilu_mask);
             }
             // And either of them can also go to an output register (or a constant).
             let o_mask = field(w[3], 12, 4);
@@ -181,12 +184,20 @@ impl VertexProcessor {
             }
             pc += 1;
         }
+        if std::env::var_os("XBCL_VSH_DEBUG").is_some() && out.o[3].iter().any(|v| v.is_nan()) {
+            eprintln!("vsh NaN: temps {:?}", &temps[..12]);
+        }
         out
     }
 }
 
+/// Multiplication the way the vertex unit does it: anything times zero is zero, even infinity or NaN.
+fn times(a: f32, b: f32) -> f32 {
+    if a == 0.0 || b == 0.0 { 0.0 } else { a * b }
+}
+
 fn dot(a: Vec4, b: Vec4, n: usize) -> f32 {
-    (0..n).map(|i| a[i] * b[i]).sum()
+    (0..n).map(|i| times(a[i], b[i])).sum()
 }
 
 /// The vector operations. Returns the result and, for `ARL`, the new address register.
@@ -194,9 +205,9 @@ fn mac(op: u32, a: Vec4, b: Vec4, c: Vec4) -> (Vec4, Option<i32>) {
     let each = |f: &dyn Fn(usize) -> f32| [f(0), f(1), f(2), f(3)];
     match op {
         1 => (a, None),                                          // MOV
-        2 => (each(&|i| a[i] * b[i]), None),                     // MUL
+        2 => (each(&|i| times(a[i], b[i])), None),                     // MUL
         3 => (each(&|i| a[i] + c[i]), None),                     // ADD
-        4 => (each(&|i| a[i] * b[i] + c[i]), None),              // MAD
+        4 => (each(&|i| times(a[i], b[i]) + c[i]), None),              // MAD
         5 => ([dot(a, b, 3); 4], None),                          // DP3
         6 => ([dot(a, b, 3) + b[3]; 4], None),                   // DPH
         7 => ([dot(a, b, 4); 4], None),                          // DP4
@@ -337,5 +348,5 @@ pub fn describe(w: &[u32; 4]) -> String {
     let mac = MAC.get(field(w[1], 21, 4) as usize).copied().unwrap_or("?");
     let ilu = ILU[field(w[1], 25, 3) as usize];
     let out = if field(w[3], 12, 4) != 0 { format!(" => {}{}.{} (from {})", if field(w[3], 11, 1) != 0 { "o" } else { "c" }, field(w[3], 3, 8), mask(field(w[3], 12, 4)), if field(w[3], 2, 1) == 0 { "mac" } else { "ilu" }) } else { String::new() };
-    format!("{mac} r{}.{} <- {a},{b},{c} ; {ilu} r1.{}{out}{}", field(w[3], 20, 4), mask(field(w[3], 24, 4)), mask(field(w[3], 16, 4)), if field(w[3], 0, 1) != 0 { " ; END" } else { "" })
+    format!("{mac} r{}.{} <- {a},{b},{c} ; {ilu} r{}.{}{out}{}", field(w[3], 20, 4), mask(field(w[3], 24, 4)), if field(w[1], 21, 4) == 0 { field(w[3], 20, 4) } else { 1 }, mask(field(w[3], 16, 4)), if field(w[3], 0, 1) != 0 { " ; END" } else { "" })
 }

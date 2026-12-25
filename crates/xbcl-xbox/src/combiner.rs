@@ -74,6 +74,8 @@ impl Combiner {
         r[4] = inp.diffuse;
         r[5] = inp.specular;
         r[8..12].copy_from_slice(&inp.tex);
+        // Before the first stage spare0's alpha is texture 0's alpha (the register combiner spec says so).
+        r[12][3] = inp.tex[0][3];
         for stage in 0..self.stages.min(MAX_STAGES) {
             r[1] = unpack(self.factor0[stage]);
             r[2] = unpack(self.factor1[stage]);
@@ -83,10 +85,10 @@ impl Combiner {
                 let input = |shift: u32| -> [f32; 3] {
                     let b = icw >> shift & 0xFF;
                     let v = self.read(&r, b);
-                    let alpha_channel = b & 0x10 != 0 || is_alpha;
                     let m = b >> 5;
-                    if is_alpha || alpha_channel && is_alpha {
-                        let a = map(m, v[3]);
+                    if is_alpha {
+                        // In the alpha portion the channel flag picks alpha (1) or, when clear, blue (0).
+                        let a = map(m, if b & 0x10 != 0 { v[3] } else { v[2] });
                         [a, a, a]
                     } else if b & 0x10 != 0 {
                         let a = map(m, v[3]);
@@ -155,7 +157,7 @@ impl Combiner {
                 15 => {
                     let (e, f) = (self.read(&r, cw1 >> 24 & 0xFF), self.read(&r, cw1 >> 16 & 0xFF));
                     let (em, fm) = (cw1 >> 29, cw1 >> 21 & 7);
-                    [0, 1, 2].map(|i| map(em, e[i]) * map(fm, f[i])).into_iter().chain([1.0]).collect::<Vec<_>>().try_into().unwrap()
+                    [0, 1, 2].map(|i| map(em, e[i]) * map(fm, f[i])).into_iter().chain([0.0]).collect::<Vec<_>>().try_into().unwrap()
                 }
                 _ => r[reg as usize],
             };

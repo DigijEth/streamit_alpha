@@ -550,6 +550,8 @@ impl Kelvin {
             let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| crate::vsh::describe(w)).collect();
             let v0 = self.fetch(mem, 0, start);
             let extra0 = format!(" dma A handle {:#x} base {:#x}, B handle {:#x} base {:#x}, v0[0]={:?}", self.dma_a_handle, self.dma_a_base, self.dma_b_handle, self.dma_b_base, v0);
+            let v3 = (0..4).map(|i| self.fetch(mem, 3, start + i)).collect::<Vec<_>>();
+            let extra0 = format!("{extra0}, v3[0..4]={v3:?}");
             let extra = format!(" c100..114={:?}; blend {} src {:#x} dst {:#x} alpha_test {} clear {:#x}; combiners {:x?}; c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", &self.vp.constants[100..114], self.blend, self.blend_src, self.blend_dst, self.alpha_test, self.clear_color, self.comb, &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
             self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])) + &extra + &extra0);
         }

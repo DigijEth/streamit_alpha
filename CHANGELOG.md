@@ -14,6 +14,7 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- XBCL: GPU model fixes taken from the public register-combiner spec and program evidence: the alpha half of a combiner stage reads blue when its channel flag is clear, spare0 alpha starts as texture 0 alpha, E*F has zero alpha; the vertex unit sends a scalar result to the instruction's own temporary when the multiply unit is idle, and treats 0 x anything as 0.
 - XBCL: the graphics command reader now follows ring-buffer jumps (the new-style wrap), so frame fences keep advancing and the dashboard keeps animating; vertex-data bursts no longer spill into neighbouring registers; handles are looked up per channel; the player window has a black background, a start-up caption and the settings box opens beside it; more diagnostics in the debug console (command stream, semaphores, threads).
 - **Server:** the yellow wash over the dashboard is fixed. Its vertex programs
   end with `ndc * scale + offset` and the offset it sends is only the
