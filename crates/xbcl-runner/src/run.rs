@@ -830,6 +830,16 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         }
     }
     if let Some(file) = dump_frame {
+        // Also the whole last render target, at full size and unfiltered, next to it.
+        {
+            let g = rt.gpu.lock().unwrap_or_else(|e| e.into_inner());
+            let (off, tp, w, h) = g.kelvin.last_target;
+            if let Some(big) = g.kelvin.read_frame_as(&HostMemory, xbcl_xbox::kelvin::ColorFormat::A8R8G8B8, off, tp, w, h) {
+                let mut p = file.to_path_buf();
+                p.set_extension("full.png");
+                let _ = std::fs::write(p, crate::png::encode_rgba(big.width, big.height, &big.rgba));
+            }
+        }
         let display = rt.shared.with(|k, _| k.display).map(|d| (d.frame_buffer, d.pitch));
         let frame = rt.gpu.lock().unwrap_or_else(|e| e.into_inner()).frame(&HostMemory, display);
         match frame {
@@ -882,6 +892,14 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 }
             }
             let _ = writeln!(out, "  texture formats sampled (format, supported): {:x?}", gpu.kelvin.formats_sampled.borrow());
+            let _ = writeln!(out, "  last primitive runs (minx,miny,maxx,maxy,verts,prim): {:.0?}", gpu.kelvin.recent_runs);
+            {
+                let mut v: Vec<_> = gpu.kelvin.combiner_use.iter().collect();
+                v.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+                for (k, n) in v.iter().take(4) {
+                    let _ = writeln!(out, "  combiner (stages, color_icw, color_ocw, alpha_icw, alpha_ocw, final0, final1) x{n} pixels: {k}");
+                }
+            }
             let _ = writeln!(out, "  image blits: {}", gpu.blits);
             let _ = writeln!(out, "  copy-engine copies: {}", gpu.copies);
             let _ = writeln!(out, "  display start addresses written: {:x?}", gpu.display_starts);

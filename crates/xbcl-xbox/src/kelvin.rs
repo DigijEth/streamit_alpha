@@ -165,6 +165,14 @@ pub struct Kelvin {
     pub triangles_drawn: u64,
     /// The render target (offset, pitch, width, height) most recently drawn into.
     pub last_target: (u32, u32, u32, u32),
+    /// The last finished picture: a copy of the render target taken when the game ends a frame
+    /// (its semaphore fence), so a viewer never sees a frame half drawn.
+    pub presented: Option<Frame>,
+    drawn_at_snapshot: u64,
+    /// Bounding boxes (min x, min y, max x, max y, vertex count) of the last few primitive runs, in window units.
+    /// Distinct combiner programs seen (formatted words) with the pixels drawn under each.
+    pub combiner_use: std::collections::BTreeMap<String, u64>,
+    pub recent_runs: std::collections::VecDeque<(f32, f32, f32, f32, usize, u32)>,
     /// Texture colour formats sampled, with how many samples each (and how many were unsupported).
     pub formats_sampled: std::cell::RefCell<std::collections::BTreeMap<(u32, bool), u64>>,
     /// Pixels written per colour-surface address, to see where a game really draws.
@@ -241,6 +249,11 @@ impl Kelvin {
                 // Everything queued before this has already run (we execute in order and
                 // at once), so the value can be stored straight away.
                 mem.write_u32(RAM_WINDOW.wrapping_add(self.semaphore_base).wrapping_add(self.semaphore_offset), data);
+                if self.triangles_drawn != self.drawn_at_snapshot {
+                    self.drawn_at_snapshot = self.triangles_drawn;
+                    let (off, tp, w, h) = self.last_target;
+                    self.presented = self.read_frame_as(mem, ColorFormat::A8R8G8B8, off, tp, w, h);
+                }
                 self.semaphore_log.push((self.semaphore_base.wrapping_add(self.semaphore_offset), data));
             }
             DRAW_ARRAYS => {
@@ -474,7 +487,7 @@ impl Kelvin {
             let program: Vec<String> = self.vp.program.iter().take(self.vp.program.iter().position(|w| w[3] & 1 != 0).map_or(8, |p| p + 1)).map(|w| crate::vsh::describe(w)).collect();
             let v0 = self.fetch(mem, 0, start);
             let extra0 = format!(" dma A handle {:#x} base {:#x}, B handle {:#x} base {:#x}, v0[0]={:?}", self.dma_a_handle, self.dma_a_base, self.dma_b_handle, self.dma_b_base, v0);
-            let extra = format!(" blend {} src {:#x} dst {:#x} alpha_test {} clear {:#x}; combiners {:x?}; c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", self.blend, self.blend_src, self.blend_dst, self.alpha_test, self.clear_color, self.comb, &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
+            let extra = format!(" c100..114={:?}; blend {} src {:#x} dst {:#x} alpha_test {} clear {:#x}; combiners {:x?}; c96..99={:?} viewport c58={:?} c59={:?} surface format {:#x} color_offset {:#x} pitch {} size {:?}", &self.vp.constants[100..114], self.blend, self.blend_src, self.blend_dst, self.alpha_test, self.clear_color, self.comb, &self.vp.constants[96..100], self.vp.constants[58], self.vp.constants[59], self.surface_format, self.color_offset, self.pitch, self.size());
             self.first_draw = Some(format!("primitive {}, {} vertices from {}; arrays: [{}]; program start {}: [{}]; first vertex out: pos {:?} colour {:?}", self.primitive, count, start, arrays.join("; "), self.vp.start, program.join(" | "), outputs.first().map(|o| o.o[0]), outputs.first().map(|o| o.o[3])) + &extra + &extra0);
         }
         self.pending.extend(outputs);
@@ -483,6 +496,15 @@ impl Kelvin {
     /// Assembles and draws the collected vertices as the current primitive type.
     fn flush(&mut self, mem: &mut dyn GuestMemory) {
         let outputs = std::mem::take(&mut self.pending);
+        if !outputs.is_empty() {
+            let xs = outputs.iter().map(|o| o.o[0][0]);
+            let ys = outputs.iter().map(|o| o.o[0][1]);
+            let b = (xs.clone().fold(f32::MAX, f32::min), ys.clone().fold(f32::MAX, f32::min), xs.fold(f32::MIN, f32::max), ys.fold(f32::MIN, f32::max), outputs.len(), self.primitive);
+            if self.recent_runs.len() == 40 {
+                self.recent_runs.pop_front();
+            }
+            self.recent_runs.push_back(b);
+        }
         let triangles: Vec<[usize; 3]> = match self.primitive {
             5 => (0..outputs.len() / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect(),
             6 => (0..outputs.len().saturating_sub(2)).map(|t| if t % 2 == 0 { [t, t + 1, t + 2] } else { [t + 1, t, t + 2] }).collect(),
@@ -525,7 +547,11 @@ impl Kelvin {
             return;
         }
         self.triangles_drawn += 1;
-        self.last_target = (self.color_offset, self.pitch, width, height);
+        // Remember the biggest surface drawn into: the main back buffer, not the small offscreen
+        // surfaces a game renders textures into.
+        if u64::from(width) * u64::from(height) >= u64::from(self.last_target.2) * u64::from(self.last_target.3) {
+            self.last_target = (self.color_offset, self.pitch, width, height);
+        }
         let drawn_before = self.triangles_drawn;
         let _ = drawn_before;
         *self.pixels_by_surface.entry(self.color_offset).or_insert(0) += ((max_x - min_x + 1) * (max_y - min_y + 1)) as u64;
@@ -575,12 +601,20 @@ impl Kelvin {
                 let lerp = |reg: usize| -> [f32; 4] { std::array::from_fn(|c| w0 * v[0].o[reg][c] + w1 * v[1].o[reg][c] + w2 * v[2].o[reg][c]) };
                 let mut rgba = lerp(3);
                 if self.comb.is_programmed() {
+                {
+                    *self.combiner_use.entry(format!("{:x?}", (self.comb.stages, &self.comb.color_icw[..self.comb.stages.max(1)], &self.comb.color_ocw[..self.comb.stages.max(1)], &self.comb.alpha_icw[..self.comb.stages.max(1)], &self.comb.alpha_ocw[..self.comb.stages.max(1)], self.comb.final_cw0, self.comb.final_cw1))).or_insert(0) += 1;
+                }
                     // The register combiners mix the vertex colours and every bound texture.
                     let tex: [[f32; 4]; 4] = std::array::from_fn(|i| {
                         let uv = lerp(9 + i);
                         self.sample(&*mem, i, uv[0], uv[1]).unwrap_or([1.0, 1.0, 1.0, 1.0])
                     });
                     rgba = self.comb.run(&crate::combiner::Inputs { diffuse: lerp(3), specular: lerp(4), fog: [0.0; 4], tex });
+                    match std::env::var("XBCL_DEBUG_MODE").as_deref() {
+                        Ok("tex") => rgba = [tex[0][0], tex[0][1], tex[0][2], 1.0],
+                        Ok("diffuse") => rgba = lerp(3),
+                        _ => {}
+                    }
                 } else if let Some(t) = self.sample(&*mem, 0, lerp(9)[0], lerp(9)[1]) {
                     for c in 0..4 {
                         rgba[c] *= t[c];

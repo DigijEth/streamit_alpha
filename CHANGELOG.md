@@ -14,6 +14,16 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the window now shows whole frames: a finished picture is copied
+  at the game's end-of-frame fence, so a viewer never sees a half-drawn frame,
+  and the biggest surface drawn into is taken as the screen (small offscreen
+  surfaces no longer replace it). `--dump-frame` also writes the full-size
+  unfiltered surface (`*.full.png`), and reports show combiner programs
+  with pixel counts, texture formats and the bounding boxes of recent draws.
+  Colour is still wrong: most of the dashboard is drawn with a combiner that
+  outputs the vertex colour alone, and that colour comes out bright yellow
+  from the dashboard's lighting program, while the textures themselves decode
+  correctly (`XBCL_DEBUG_MODE=tex` shows them).
 - **Server:** `xbcl-run32 <game.xbe> --window` shows the game's picture live in a
   window (about 60 fps, scaled to the window) and turns the keyboard into the
   gamepad: arrow keys = D-pad, Enter = Start, Backspace = Back, Z/X/A/S =
