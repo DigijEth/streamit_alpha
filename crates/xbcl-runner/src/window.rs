@@ -1,17 +1,21 @@
-//! A plain window that shows the game's picture and turns the keyboard into gamepad presses.
+//! The video test player's window: shows the game's picture, turns the keyboard into gamepad
+//! presses, and is the video debugger (a Settings menu button opens the settings dialog, which
+//! also opens by itself when the player starts).
 //!
-//! Only used with `--window`. It talks to Win32 directly (user32 and gdi32, which every Windows
-//! has): create a window, then about 60 times a second ask the runner for the current frame, draw
-//! it stretched to the window, and read the keys.
+//! It talks to Win32 directly (user32, gdi32 and comctl32, which every Windows has). The picture is
+//! drawn ~60 times a second; the settings are in [`crate::settings`].
 //!
 //! Keys: arrow keys = D-pad, Enter = Start, Backspace = Back, Z = A, X = B, A = X, S = Y,
-//! Q / W = left / right trigger, Escape = close.
+//! Q / W = left / right trigger, F2 = settings, Escape = close.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use xbcl_common::Frame;
 use xbcl_xbox::usb::Pad;
+
+use crate::settings::{DebugView, Filter, VideoSettings};
 
 #[repr(C)]
 struct WndClassExA {
@@ -71,6 +75,23 @@ struct BitmapInfoHeader {
     clr_important: u32,
 }
 
+#[repr(C)]
+struct TcItemA {
+    mask: u32,
+    state: u32,
+    state_mask: u32,
+    text: *const u8,
+    text_max: i32,
+    image: i32,
+    param: isize,
+}
+
+#[repr(C)]
+struct InitCommonControls {
+    size: u32,
+    classes: u32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn RegisterClassExA(c: *const WndClassExA) -> u16;
@@ -82,30 +103,78 @@ extern "system" {
     fn DefWindowProcA(h: isize, msg: u32, w: usize, l: isize) -> isize;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(h: isize) -> i32;
+    fn IsWindow(h: isize) -> i32;
     fn GetDC(h: isize) -> isize;
     fn ReleaseDC(h: isize, dc: isize) -> i32;
     fn GetClientRect(h: isize, r: *mut Rect) -> i32;
     fn AdjustWindowRect(r: *mut Rect, style: u32, menu: i32) -> i32;
     fn LoadCursorA(instance: isize, name: usize) -> isize;
     fn SetWindowTextA(h: isize, text: *const u8) -> i32;
+    fn CreateMenu() -> isize;
+    fn AppendMenuA(menu: isize, flags: u32, id: usize, text: *const u8) -> i32;
+    fn SetMenu(h: isize, menu: isize) -> i32;
+    fn SendMessageA(h: isize, msg: u32, w: usize, l: isize) -> isize;
+    fn EnableWindow(h: isize, enable: i32) -> i32;
+    fn SetForegroundWindow(h: isize) -> i32;
+    fn FillRect(dc: isize, r: *const Rect, brush: isize) -> i32;
+    fn GetWindowRect(h: isize, r: *mut Rect) -> i32;
 }
 
 #[link(name = "gdi32")]
 extern "system" {
     fn StretchDIBits(dc: isize, xd: i32, yd: i32, wd: i32, hd: i32, xs: i32, ys: i32, ws: i32, hs: i32, bits: *const u8, info: *const BitmapInfoHeader, usage: u32, rop: u32) -> i32;
+    fn SetStretchBltMode(dc: isize, mode: i32) -> i32;
+    fn GetStockObject(object: i32) -> isize;
 }
 
-const WM_CLOSE: u32 = 0x10;
+#[link(name = "comctl32")]
+extern "system" {
+    fn InitCommonControlsEx(c: *const InitCommonControls) -> i32;
+}
+
+const WM_CREATE: u32 = 0x1;
 const WM_DESTROY: u32 = 0x2;
+const WM_CLOSE: u32 = 0x10;
+const WM_SETFONT: u32 = 0x30;
+const WM_COMMAND: u32 = 0x111;
+const WM_NOTIFY: u32 = 0x4E;
 const WM_KEYDOWN: u32 = 0x100;
 const WM_KEYUP: u32 = 0x101;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_CAPTION: u32 = 0x00C0_0000;
+const WS_SYSMENU: u32 = 0x0008_0000;
+const WS_TABSTOP: u32 = 0x0001_0000;
+const WS_VSCROLL: u32 = 0x0020_0000;
+const WS_DISABLED: u32 = 0x0800_0000;
+const BS_AUTOCHECKBOX: u32 = 3;
+const CBS_DROPDOWNLIST: u32 = 3;
 const SRCCOPY: u32 = 0x00CC_0020;
+const ID_MENU_SETTINGS: usize = 1001;
+const ID_SAVE_RESTART: usize = 2001;
+const ID_SAVE_CLOSE: usize = 2002;
+const ID_CANCEL: usize = 2003;
+const TAB_COUNT: usize = 3;
 
 /// Which keys are down, as a bit set (see [`key_bit`]).
 static KEYS: AtomicU32 = AtomicU32::new(0);
 static CLOSED: AtomicBool = AtomicBool::new(false);
+/// The settings dialog, if open.
+static DIALOG: AtomicIsize = AtomicIsize::new(0);
+static MAIN: AtomicIsize = AtomicIsize::new(0);
+/// What the dialog's buttons asked for: 0 nothing yet, 1 restart, 2 just close.
+static RESULT: AtomicU32 = AtomicU32::new(0);
+static SETTINGS: Mutex<Option<VideoSettings>> = Mutex::new(None);
+/// The child controls of each tab, to show and hide as the tab changes.
+static GROUPS: Mutex<[Vec<isize>; TAB_COUNT]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
+static SAVE_RESTART_BTN: AtomicIsize = AtomicIsize::new(0);
+static SAVE_CLOSE_BTN: AtomicIsize = AtomicIsize::new(0);
+
+fn current_settings() -> VideoSettings {
+    SETTINGS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
 
 fn key_bit(vk: usize) -> Option<u32> {
     Some(1 << match vk {
@@ -148,11 +217,18 @@ pub fn pad_from_keys(keys: u32) -> Pad {
     pad
 }
 
+// ---------------------------------------------------------------------------
+// The main window
+// ---------------------------------------------------------------------------
+
 unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
     match msg {
         WM_KEYDOWN => {
             if wparam == 0x1B {
                 CLOSED.store(true, Ordering::SeqCst);
+            }
+            if wparam == 0x71 {
+                open_settings(hwnd);
             }
             if let Some(b) = key_bit(wparam) {
                 KEYS.fetch_or(b, Ordering::SeqCst);
@@ -163,6 +239,10 @@ unsafe extern "system" fn wndproc(hwnd: isize, msg: u32, wparam: usize, lparam: 
             if let Some(b) = key_bit(wparam) {
                 KEYS.fetch_and(!b, Ordering::SeqCst);
             }
+            0
+        }
+        WM_COMMAND if wparam & 0xFFFF == ID_MENU_SETTINGS => {
+            open_settings(hwnd);
             0
         }
         WM_CLOSE => {
@@ -183,12 +263,19 @@ pub fn closed() -> bool {
     CLOSED.load(Ordering::SeqCst)
 }
 
-/// Opens the window and runs its loop until it is closed. `frame` supplies the picture to show and
-/// `pad` receives the keyboard's gamepad state whenever it changes; `done` is polled so the loop
-/// ends when the run does.
-pub fn run(title: &str, mut frame: impl FnMut() -> Option<Frame>, mut pad: impl FnMut(Pad), done: impl Fn() -> bool) {
+fn cstr(s: &str) -> Vec<u8> {
+    s.bytes().chain(std::iter::once(0)).collect()
+}
+
+/// Opens the window and runs its loop until it is closed. `frame(raw)` supplies the picture to
+/// show (`raw` asks for the whole render target at full size), `pad` receives the keyboard's
+/// gamepad state whenever it changes, and `done` is polled so the loop ends when the run does.
+pub fn run(title: &str, mut frame: impl FnMut(bool) -> Option<Frame>, mut pad: impl FnMut(Pad), done: impl Fn() -> bool) {
+    let path = VideoSettings::default_path();
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(VideoSettings::load(&path));
     // SAFETY: plain Win32 calls with valid pointers for their duration.
     unsafe {
+        InitCommonControlsEx(&InitCommonControls { size: 8, classes: 0x8 });
         let class = b"XbclWindow\0";
         let wc = WndClassExA {
             size: std::mem::size_of::<WndClassExA>() as u32,
@@ -205,61 +292,318 @@ pub fn run(title: &str, mut frame: impl FnMut() -> Option<Frame>, mut pad: impl 
             icon_small: 0,
         };
         RegisterClassExA(&wc);
-        let mut r = Rect { left: 0, top: 0, right: 640, bottom: 480 };
-        AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 0);
-        let title_c: Vec<u8> = title.bytes().chain(std::iter::once(0)).collect();
+        let first = current_settings();
+        let (cw, ch) = ((640.0 * first.window_scale) as i32, (480.0 * first.window_scale) as i32);
+        let mut r = Rect { left: 0, top: 0, right: cw, bottom: ch };
+        AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, 1);
+        let title_c = cstr(title);
         let hwnd = CreateWindowExA(0, class.as_ptr(), title_c.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, r.right - r.left, r.bottom - r.top, 0, 0, 0, std::ptr::null());
         if hwnd == 0 {
             CLOSED.store(true, Ordering::SeqCst);
             return;
         }
+        MAIN.store(hwnd, Ordering::SeqCst);
+        // The "toolbar": one Settings button across the top.
+        let menu = CreateMenu();
+        AppendMenuA(menu, 0, ID_MENU_SETTINGS, b"Settings\0".as_ptr());
+        SetMenu(hwnd, menu);
         ShowWindow(hwnd, 5);
+        // The settings box opens with the player (but not straight after a restart it asked for).
+        if std::env::var_os("XBCL_NO_SETTINGS_ON_START").is_none() {
+            open_settings(hwnd);
+        }
+
         let mut last_keys = 0;
         let mut shown = 0u64;
         let mut fps_at = std::time::Instant::now();
         let mut bgra: Vec<u8> = Vec::new();
-        while !closed() && !done() {
+        while !closed() && !done() && RESULT.load(Ordering::SeqCst) == 0 {
             let mut m = Msg::default();
             while PeekMessageA(&mut m, 0, 0, 0, 1) != 0 {
-                TranslateMessage(&m);
-                DispatchMessageA(&m);
+                if DIALOG.load(Ordering::SeqCst) == 0 || m.hwnd == 0 || IsDialogMessageA(DIALOG.load(Ordering::SeqCst), &m) == 0 {
+                    TranslateMessage(&m);
+                    DispatchMessageA(&m);
+                }
             }
+            let s = current_settings();
+            xbcl_xbox::kelvin::DEBUG_VIEW.store(
+                match s.debug_view {
+                    DebugView::Textures => xbcl_xbox::kelvin::DEBUG_TEXTURES,
+                    DebugView::VertexColors => xbcl_xbox::kelvin::DEBUG_VERTEX_COLORS,
+                    _ => 0,
+                },
+                Ordering::Relaxed,
+            );
             let keys = KEYS.load(Ordering::SeqCst);
             if keys != last_keys {
                 last_keys = keys;
                 pad(pad_from_keys(keys));
             }
-            if let Some(f) = frame() {
+            if let Some(f) = frame(s.debug_view == DebugView::RawSurface) {
                 bgra.clear();
                 bgra.extend(f.rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 0]));
                 let info = BitmapInfoHeader { size: 40, width: f.width as i32, height: -(f.height as i32), planes: 1, bit_count: 32, compression: 0, size_image: 0, x_pels: 0, y_pels: 0, clr_used: 0, clr_important: 0 };
                 let mut client = Rect::default();
                 GetClientRect(hwnd, &mut client);
+                let (dx, dy, dw, dh) = destination(client.right, client.bottom, f.width as i32, f.height as i32, s.keep_aspect);
                 let dc = GetDC(hwnd);
-                StretchDIBits(dc, 0, 0, client.right, client.bottom, 0, 0, f.width as i32, f.height as i32, bgra.as_ptr(), &info, 0, SRCCOPY);
+                if dx > 0 || dy > 0 {
+                    FillRect(dc, &client, GetStockObject(4)); // black bars
+                }
+                SetStretchBltMode(dc, if s.filter == Filter::Smooth { 4 } else { 3 });
+                StretchDIBits(dc, dx, dy, dw, dh, 0, 0, f.width as i32, f.height as i32, bgra.as_ptr(), &info, 0, SRCCOPY);
                 ReleaseDC(hwnd, dc);
                 shown += 1;
             }
             if fps_at.elapsed() >= Duration::from_secs(1) {
-                let t = format!("{title} - {shown} fps\0");
+                let t = if s.show_fps { cstr(&format!("{title} - {shown} fps")) } else { cstr(title) };
                 SetWindowTextA(hwnd, t.as_ptr());
                 shown = 0;
                 fps_at = std::time::Instant::now();
             }
-            std::thread::sleep(Duration::from_millis(16));
+            let pause = if s.fps_limit == 0 { 1 } else { 1000 / u64::from(s.fps_limit) };
+            std::thread::sleep(Duration::from_millis(pause));
         }
-        if IsWindowAlive(hwnd) {
+        if DIALOG.load(Ordering::SeqCst) != 0 {
+            DestroyWindow(DIALOG.load(Ordering::SeqCst));
+        }
+        if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
+        }
+    }
+    // "Save & Restart": start the same program again with the same arguments, then let this one finish.
+    if RESULT.load(Ordering::SeqCst) == 1 {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).env("XBCL_NO_SETTINGS_ON_START", "1").spawn();
         }
     }
 }
 
-unsafe fn IsWindowAlive(h: isize) -> bool {
-    #[link(name = "user32")]
-    extern "system" {
-        fn IsWindow(h: isize) -> i32;
+#[link(name = "user32")]
+extern "system" {
+    fn IsDialogMessageA(dialog: isize, m: *const Msg) -> i32;
+}
+
+/// Where the picture goes inside a client area: the whole area, or the largest 4:3 (really: the
+/// picture's own aspect) rectangle centred in it.
+pub fn destination(cw: i32, ch: i32, pw: i32, ph: i32, keep_aspect: bool) -> (i32, i32, i32, i32) {
+    if !keep_aspect || pw <= 0 || ph <= 0 || cw <= 0 || ch <= 0 {
+        return (0, 0, cw, ch);
     }
-    IsWindow(h) != 0
+    // Compare cw/ch with pw/ph without dividing.
+    if i64::from(cw) * i64::from(ph) > i64::from(ch) * i64::from(pw) {
+        let w = (i64::from(ch) * i64::from(pw) / i64::from(ph)) as i32;
+        ((cw - w) / 2, 0, w, ch)
+    } else {
+        let h = (i64::from(cw) * i64::from(ph) / i64::from(pw)) as i32;
+        (0, (ch - h) / 2, cw, h)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The settings dialog
+// ---------------------------------------------------------------------------
+
+unsafe fn child(parent: isize, class: &[u8], text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: usize) -> isize {
+    let t = cstr(text);
+    let hwnd = CreateWindowExA(0, class.as_ptr(), t.as_ptr(), WS_CHILD | WS_VISIBLE | style, x, y, w, h, parent, id as isize, 0, std::ptr::null());
+    SendMessageA(hwnd, WM_SETFONT, GetStockObject(17) as usize, 1);
+    hwnd
+}
+
+fn combo_items(id: usize) -> &'static [&'static str] {
+    match id {
+        3001 => &["1x  (640 x 480)", "1.5x  (960 x 720)", "2x  (1280 x 960)"],
+        3002 => &["Smooth", "Sharp (hard pixels)"],
+        3003 => &["Keep 4:3 (black bars)", "Stretch to window"],
+        3004 => &["60", "30", "Unlimited"],
+        3005 => &["Normal picture", "Textures only", "Vertex colours only", "Whole render surface (raw)"],
+        _ => &[],
+    }
+}
+
+fn combo_index(s: &VideoSettings, id: usize) -> usize {
+    match id {
+        3001 => if s.window_scale >= 1.9 { 2 } else if s.window_scale >= 1.4 { 1 } else { 0 },
+        3002 => usize::from(s.filter == Filter::Sharp),
+        3003 => usize::from(!s.keep_aspect),
+        3004 => match s.fps_limit { 60 => 0, 30 => 1, 0 => 2, _ => 0 },
+        _ => match s.debug_view {
+            DebugView::Normal => 0,
+            DebugView::Textures => 1,
+            DebugView::VertexColors => 2,
+            DebugView::RawSurface => 3,
+        },
+    }
+}
+
+/// Opens the settings box (or brings the open one forward).
+unsafe fn open_settings(owner: isize) {
+    let existing = DIALOG.load(Ordering::SeqCst);
+    if existing != 0 && IsWindow(existing) != 0 {
+        SetForegroundWindow(existing);
+        return;
+    }
+    let class = b"XbclSettings\0";
+    let wc = WndClassExA {
+        size: std::mem::size_of::<WndClassExA>() as u32,
+        style: 0,
+        wndproc: dialog_proc,
+        class_extra: 0,
+        window_extra: 0,
+        instance: 0,
+        icon: 0,
+        cursor: LoadCursorA(0, 32512),
+        background: 16, // COLOR_BTNFACE + 1
+        menu_name: std::ptr::null(),
+        class_name: class.as_ptr(),
+        icon_small: 0,
+    };
+    RegisterClassExA(&wc);
+    let mut r = Rect { left: 0, top: 0, right: 460, bottom: 380 };
+    AdjustWindowRect(&mut r, WS_CAPTION | WS_SYSMENU, 0);
+    let mut o = Rect::default();
+    GetWindowRect(owner, &mut o);
+    let title = cstr("Video settings");
+    let hwnd = CreateWindowExA(0, class.as_ptr(), title.as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, o.left + 40, o.top + 40, r.right - r.left, r.bottom - r.top, owner, 0, 0, std::ptr::null());
+    DIALOG.store(hwnd, Ordering::SeqCst);
+}
+
+unsafe fn build_dialog(dlg: isize) {
+    let s = current_settings();
+    let tabs = child(dlg, b"SysTabControl32\0", "", WS_TABSTOP, 10, 10, 440, 300, 2000);
+    for (i, name) in ["General", "AMD", "NVIDIA"].iter().enumerate() {
+        let t = cstr(name);
+        let item = TcItemA { mask: 1, state: 0, state_mask: 0, text: t.as_ptr(), text_max: 0, image: -1, param: 0 };
+        SendMessageA(tabs, 0x1307, i, &item as *const TcItemA as isize);
+    }
+    let mut groups: [Vec<isize>; TAB_COUNT] = [Vec::new(), Vec::new(), Vec::new()];
+    // General: five dropdowns and a checkbox.
+    let rows = [(3001usize, "Window size"), (3002, "Scaling"), (3003, "Aspect ratio"), (3004, "Frame limit (fps)"), (3005, "Video debug view")];
+    for (n, (id, label)) in rows.iter().enumerate() {
+        let y = 50 + 40 * n as i32;
+        groups[0].push(child(dlg, b"STATIC\0", label, 0, 30, y + 4, 150, 20, 0));
+        let combo = child(dlg, b"COMBOBOX\0", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 190, y, 240, 200, *id);
+        for item in combo_items(*id) {
+            let t = cstr(item);
+            SendMessageA(combo, 0x143, 0, t.as_ptr() as isize);
+        }
+        SendMessageA(combo, 0x14E, combo_index(&s, *id), 0);
+        groups[0].push(combo);
+    }
+    let fps = child(dlg, b"BUTTON\0", "Show frames per second in the title bar", BS_AUTOCHECKBOX | WS_TABSTOP, 30, 255, 380, 22, 3006);
+    SendMessageA(fps, 0xF1, usize::from(s.show_fps), 0);
+    groups[0].push(fps);
+    // AMD and NVIDIA: the tabs are here for the future hardware (Vulkan) renderer; the options are
+    // saved but greyed out and unused for now.
+    for (tab, base, vendor, upscaler) in [(1usize, 3100usize, &s.amd, "FidelityFX Super Resolution (FSR) upscaling"), (2, 3200, &s.nvidia, "DLSS upscaling")] {
+        let note = if tab == 1 { "AMD graphics: the Vulkan renderer arrives in a later version." } else { "NVIDIA graphics: the Vulkan renderer arrives in a later version." };
+        groups[tab].push(child(dlg, b"STATIC\0", note, 0, 30, 50, 400, 20, 0));
+        for (n, (label, on)) in [("Use the Vulkan renderer", vendor.use_vulkan), ("Prefer this graphics card", vendor.prefer_this_gpu), (upscaler, vendor.upscaler)].iter().enumerate() {
+            let c = child(dlg, b"BUTTON\0", label, BS_AUTOCHECKBOX | WS_DISABLED, 30, 90 + 34 * n as i32, 400, 22, base + n + 1);
+            SendMessageA(c, 0xF1, usize::from(*on), 0);
+            groups[tab].push(c);
+        }
+    }
+    for g in groups.iter().skip(1).flatten() {
+        ShowWindow(*g, 0);
+    }
+    *GROUPS.lock().unwrap_or_else(|e| e.into_inner()) = groups;
+    SAVE_RESTART_BTN.store(child(dlg, b"BUTTON\0", "Save and restart", WS_TABSTOP, 170, 325, 140, 28, ID_SAVE_RESTART), Ordering::SeqCst);
+    let close_btn = child(dlg, b"BUTTON\0", "Save and close", WS_TABSTOP, 170, 325, 140, 28, ID_SAVE_CLOSE);
+    ShowWindow(close_btn, 0);
+    SAVE_CLOSE_BTN.store(close_btn, Ordering::SeqCst);
+    child(dlg, b"BUTTON\0", "Cancel", WS_TABSTOP, 320, 325, 120, 28, ID_CANCEL);
+}
+
+/// Reads the dialog's controls back into settings and writes the file.
+unsafe fn save_from_dialog(dlg: isize) {
+    use windows_ids::*;
+    let get_combo = |id: usize| -> usize {
+        let h = GetDlgItem(dlg, id as i32);
+        SendMessageA(h, 0x147, 0, 0).max(0) as usize
+    };
+    let get_check = |id: usize| -> bool { SendMessageA(GetDlgItem(dlg, id as i32), 0xF0, 0, 0) == 1 };
+    let mut s = current_settings();
+    s.window_scale = [1.0, 1.5, 2.0][get_combo(COMBO_SIZE).min(2)];
+    s.filter = if get_combo(COMBO_FILTER) == 1 { Filter::Sharp } else { Filter::Smooth };
+    s.keep_aspect = get_combo(COMBO_ASPECT) == 0;
+    s.fps_limit = [60, 30, 0][get_combo(COMBO_FPS).min(2)];
+    s.debug_view = [DebugView::Normal, DebugView::Textures, DebugView::VertexColors, DebugView::RawSurface][get_combo(COMBO_DEBUG).min(3)];
+    s.show_fps = get_check(3006);
+    s.amd.use_vulkan = get_check(3101);
+    s.amd.prefer_this_gpu = get_check(3102);
+    s.amd.upscaler = get_check(3103);
+    s.nvidia.use_vulkan = get_check(3201);
+    s.nvidia.prefer_this_gpu = get_check(3202);
+    s.nvidia.upscaler = get_check(3203);
+    let _ = s.save(&VideoSettings::default_path());
+    *SETTINGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+}
+
+mod windows_ids {
+    pub const COMBO_SIZE: usize = 3001;
+    pub const COMBO_FILTER: usize = 3002;
+    pub const COMBO_ASPECT: usize = 3003;
+    pub const COMBO_FPS: usize = 3004;
+    pub const COMBO_DEBUG: usize = 3005;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetDlgItem(dlg: isize, id: i32) -> isize;
+}
+
+unsafe extern "system" fn dialog_proc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+    match msg {
+        WM_CREATE => {
+            build_dialog(hwnd);
+            0
+        }
+        WM_NOTIFY => {
+            // Tab control: -551 is "selection changed".
+            let code = *((lparam as *const i32).add(2));
+            if code == -551 {
+                let tab = SendMessageA(GetDlgItem(hwnd, 2000), 0x130B, 0, 0).max(0) as usize;
+                let groups = GROUPS.lock().unwrap_or_else(|e| e.into_inner());
+                for (i, g) in groups.iter().enumerate() {
+                    for c in g {
+                        ShowWindow(*c, if i == tab { 5 } else { 0 });
+                    }
+                }
+                // Only the General tab changes things that need a restart.
+                ShowWindow(SAVE_RESTART_BTN.load(Ordering::SeqCst), if tab == 0 { 5 } else { 0 });
+                ShowWindow(SAVE_CLOSE_BTN.load(Ordering::SeqCst), if tab == 0 { 0 } else { 5 });
+            }
+            0
+        }
+        WM_COMMAND => {
+            match wparam & 0xFFFF {
+                ID_SAVE_RESTART => {
+                    save_from_dialog(hwnd);
+                    RESULT.store(1, Ordering::SeqCst);
+                }
+                ID_SAVE_CLOSE => {
+                    save_from_dialog(hwnd);
+                    DestroyWindow(hwnd);
+                }
+                ID_CANCEL => {
+                    DestroyWindow(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            DIALOG.store(0, Ordering::SeqCst);
+            0
+        }
+        _ => DefWindowProcA(hwnd, msg, wparam, lparam),
+    }
 }
 
 #[cfg(test)]
@@ -273,5 +617,29 @@ mod tests {
         assert_eq!(pad.buttons, 0x01 | 0x10);
         assert_eq!(pad.analog[0], 255);
         assert_eq!(pad_from_keys(0), Pad::default());
+    }
+
+    #[test]
+    fn the_picture_is_letterboxed_or_stretched() {
+        assert_eq!(destination(1280, 960, 640, 480, true), (0, 0, 1280, 960));
+        // a wide window: bars at the sides
+        assert_eq!(destination(1920, 960, 640, 480, true), (320, 0, 1280, 960));
+        // a tall window: bars top and bottom
+        assert_eq!(destination(640, 960, 640, 480, true), (0, 240, 640, 480));
+        assert_eq!(destination(1920, 960, 640, 480, false), (0, 0, 1920, 960));
+    }
+
+    #[test]
+    fn every_dropdown_index_matches_its_setting() {
+        let mut s = VideoSettings::default();
+        s.window_scale = 2.0;
+        s.fps_limit = 0;
+        s.debug_view = DebugView::RawSurface;
+        assert_eq!(combo_index(&s, 3001), 2);
+        assert_eq!(combo_index(&s, 3004), 2);
+        assert_eq!(combo_index(&s, 3005), 3);
+        for id in [3001, 3002, 3003, 3004, 3005] {
+            assert!(combo_index(&s, id) < combo_items(id).len());
+        }
     }
 }

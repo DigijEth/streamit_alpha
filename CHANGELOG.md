@@ -14,6 +14,16 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the video test player (`xbcl-run32 --window`) is now the video
+  debugger. It has a **Settings** button across the top (or F2), and the
+  settings box also opens by itself when the player starts. Tabs: **General**
+  (window size 1x/1.5x/2x, smooth or sharp scaling, keep 4:3 or stretch, frame
+  limit 60/30/unlimited, show fps, and a debug view: normal, textures only,
+  vertex colours only, or the whole raw render surface) with *Save and restart*,
+  and **AMD** and **NVIDIA** tabs reserved for the later Vulkan renderer (their
+  options are saved but greyed out) with *Save and close*. Settings live in
+  `xbcl-video.ini` beside the program. Controller settings will come after the
+  video work is finished.
 - **Server:** the window now shows whole frames: a finished picture is copied
   at the game's end-of-frame fence, so a viewer never sees a half-drawn frame,
   and the biggest surface drawn into is taken as the screen (small offscreen

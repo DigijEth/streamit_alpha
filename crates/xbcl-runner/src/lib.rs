@@ -25,6 +25,7 @@ pub const ADDRESS_CLASH: &str = "couldn't reserve the game's own address range";
 
 pub mod mmio;
 pub mod png;
+pub mod settings;
 pub mod stubs;
 
 #[cfg(all(windows, target_arch = "x86"))]

@@ -80,6 +80,11 @@ pub const BACK_END_WRITE_SEMAPHORE_RELEASE: u32 = 0x1D70;
 /// Binds the "context DMA" (a handle naming a window of memory) that semaphores are written into.
 pub const SET_CONTEXT_DMA_SEMAPHORE: u32 = 0x1A4;
 
+/// The video debugger's view switch: what the pixel stage outputs instead of the normal picture.
+pub static DEBUG_VIEW: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub const DEBUG_TEXTURES: u8 = 1;
+pub const DEBUG_VERTEX_COLORS: u8 = 2;
+
 /// The Xbox's RAM, as the game addresses it, starts here; surface offsets from
 /// the chip are physical addresses, so a window address is `RAM_WINDOW + offset`.
 pub const RAM_WINDOW: u32 = 0x8000_0000;
@@ -610,9 +615,9 @@ impl Kelvin {
                         self.sample(&*mem, i, uv[0], uv[1]).unwrap_or([1.0, 1.0, 1.0, 1.0])
                     });
                     rgba = self.comb.run(&crate::combiner::Inputs { diffuse: lerp(3), specular: lerp(4), fog: [0.0; 4], tex });
-                    match std::env::var("XBCL_DEBUG_MODE").as_deref() {
-                        Ok("tex") => rgba = [tex[0][0], tex[0][1], tex[0][2], 1.0],
-                        Ok("diffuse") => rgba = lerp(3),
+                    match DEBUG_VIEW.load(std::sync::atomic::Ordering::Relaxed) {
+                        DEBUG_TEXTURES => rgba = [tex[0][0], tex[0][1], tex[0][2], 1.0],
+                        DEBUG_VERTEX_COLORS => rgba = lerp(3),
                         _ => {}
                     }
                 } else if let Some(t) = self.sample(&*mem, 0, lerp(9)[0], lerp(9)[1]) {
@@ -640,7 +645,7 @@ impl Kelvin {
                 let to8 = |f: f32| (f.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
                 let argb = (to8(rgba[3]) << 24) | (to8(rgba[0]) << 16) | (to8(rgba[1]) << 8) | to8(rgba[2]);
                 let at = base.wrapping_add(y as u32 * self.pitch + x as u32 * bpp);
-                let argb = if self.blend && std::env::var_os("XBCL_NOBLEND").is_none() {
+                let argb = if self.blend {
                     let mut old = [0u8; 4];
                     mem.read(at, &mut old[..bpp as usize]);
                     let dst = decode_pixel(format, &old).map(|c| f32::from(c) / 255.0);

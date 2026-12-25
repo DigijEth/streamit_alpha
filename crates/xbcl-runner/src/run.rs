@@ -770,9 +770,9 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         let started = std::time::Instant::now();
         crate::window::run(
             "XBCL",
-            || {
+            |raw| {
                 let display = rt.shared.with(|k, _| k.display).map(|d| (d.frame_buffer, d.pitch));
-                rt.gpu.try_lock().ok().and_then(|g| g.frame(&HostMemory, display))
+                rt.gpu.try_lock().ok().and_then(|g| if raw { g.kelvin.presented.clone().or_else(|| g.frame(&HostMemory, display)) } else { g.frame(&HostMemory, display) })
             },
             |pad| rt.peripherals.lock().unwrap_or_else(|e| e.into_inner()).set_pad(pad),
             || rt.stop.lock().unwrap_or_else(|e| e.into_inner()).is_some() || started.elapsed() >= Duration::from_secs(seconds),
