@@ -14,6 +14,11 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the retail dashboard now reads the gamepad (its input library
+  enumerates the controller and receives scripted button reports) and reacts:
+  after Down and A presses (`--press down@8,a@11`) its screen changes to the
+  dashboard's cell-wall background, drawn as a black field with a yellow cell
+  lattice (the tint is still unverified against a real console).
 - **Server:** the 3D engine now has the register combiners (the pixel-colour
   stage: general stages and the final stage, with input mappings, dot
   products, output scaling) and four independent texture stages. With them
