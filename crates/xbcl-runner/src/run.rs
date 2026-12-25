@@ -776,7 +776,16 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
             },
             |pad| rt.peripherals.lock().unwrap_or_else(|e| e.into_inner()).set_pad(pad),
             || rt.stop.lock().unwrap_or_else(|e| e.into_inner()).is_some() || started.elapsed() >= Duration::from_secs(seconds),
-        );
+            || {
+                let mut lines = Vec::new();
+                if let Ok(g) = rt.gpu.try_lock() {
+                    let (_, _, w, h) = g.kelvin.last_target;
+                    lines.push(format!("gpu: {} triangles drawn ({} skipped), {} draws, {} clears, target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.draw_calls, g.kelvin.clears));
+                }
+                let failed = rt.failures.lock().unwrap_or_else(|e| e.into_inner()).len();
+                lines.push(format!("kernel: {} calls, {} failed", rt.calls.load(Ordering::Relaxed), failed));
+                lines
+            },        );
         rt.stop(Stop::Closed);
     }
     let rt = RUNTIME.get().expect("runtime");

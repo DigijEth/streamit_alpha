@@ -14,6 +14,16 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** the video debugger grew a **Console** tab (the log, with Copy,
+  Save as... and Clear) and a control hook for tools: the log is also
+  `xbcl-debug.log`, and commands (`set key=value`, `save`, `get`,
+  `screenshot file`, `restart`, `log text`) written to `xbcl-command.txt` are
+  carried out live and answered in the log; see `docs/XBCL_DEBUG_HOOK.md`. The
+  **AMD** tab now has a handheld section: it reads the machine's model from the
+  BIOS (ROG Ally, ROG Ally X, Steam Deck) with a profile, power mode and watt
+  limit saved for the later handheld-control step, plus the Vulkan switches;
+  the NVIDIA tab keeps its Vulkan switches. The player logs GPU and kernel
+  statistics once a second.
 - **Server:** the video test player (`xbcl-run32 --window`) is now the video
   debugger. It has a **Settings** button across the top (or F2), and the
   settings box also opens by itself when the player starts. Tabs: **General**

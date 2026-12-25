@@ -2,7 +2,8 @@
 //!
 //! One small text file (`xbcl-video.ini`) next to the program, one `key=value` per line. Unknown
 //! keys are ignored and missing keys get their defaults, so older and newer versions can share
-//! a file. This module has no Windows code in it, so it is tested everywhere.
+//! a file. The same `key=value` form is what the debug hook accepts (see [`crate::control`]), via
+//! [`VideoSettings::set`]. This module has no Windows code in it, so it is tested everywhere.
 
 use std::path::{Path, PathBuf};
 
@@ -27,8 +28,28 @@ pub enum DebugView {
     RawSurface,
 }
 
-/// Settings for the (future) hardware renderer. Saved now so the tabs are real; nothing reads
-/// them yet because the renderer is still the CPU one.
+/// Which handheld the AMD tab tunes for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handheld {
+    /// Work it out from the machine.
+    Auto,
+    RogAlly,
+    RogAllyX,
+    SteamDeck,
+}
+
+/// A handheld's power plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerMode {
+    Silent,
+    Performance,
+    Turbo,
+    /// Use the watt limit below.
+    Manual,
+}
+
+/// Settings for the (future) hardware renderer on a graphics vendor's tab. Saved now so the tabs
+/// are real; nothing reads them yet because the renderer is still the CPU one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VendorSettings {
     pub use_vulkan: bool,
@@ -39,6 +60,21 @@ pub struct VendorSettings {
 impl Default for VendorSettings {
     fn default() -> Self {
         Self { use_vulkan: false, prefer_this_gpu: true, upscaler: false }
+    }
+}
+
+/// The handheld section of the AMD tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandheldSettings {
+    pub device: Handheld,
+    pub power: PowerMode,
+    /// Sustained power limit for `PowerMode::Manual`.
+    pub tdp_watts: u32,
+}
+
+impl Default for HandheldSettings {
+    fn default() -> Self {
+        Self { device: Handheld::Auto, power: PowerMode::Performance, tdp_watts: 15 }
     }
 }
 
@@ -54,12 +90,13 @@ pub struct VideoSettings {
     pub show_fps: bool,
     pub debug_view: DebugView,
     pub amd: VendorSettings,
+    pub handheld: HandheldSettings,
     pub nvidia: VendorSettings,
 }
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { window_scale: 1.0, filter: Filter::Smooth, keep_aspect: true, fps_limit: 60, show_fps: true, debug_view: DebugView::Normal, amd: VendorSettings::default(), nvidia: VendorSettings::default() }
+        Self { window_scale: 1.0, filter: Filter::Smooth, keep_aspect: true, fps_limit: 60, show_fps: true, debug_view: DebugView::Normal, amd: VendorSettings::default(), handheld: HandheldSettings::default(), nvidia: VendorSettings::default() }
     }
 }
 
@@ -71,42 +108,86 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
+/// Which handheld a machine's product name (from the BIOS) says it is.
+pub fn classify_machine(product: &str) -> Option<Handheld> {
+    let p = product.to_ascii_lowercase();
+    if p.contains("ally x") || p.contains("rc72") {
+        Some(Handheld::RogAllyX)
+    } else if p.contains("ally") || p.contains("rc71") {
+        Some(Handheld::RogAlly)
+    } else if p == "jupiter" || p == "galileo" || p.contains("steam deck") {
+        Some(Handheld::SteamDeck)
+    } else {
+        None
+    }
+}
+
 impl VideoSettings {
     /// Where the file lives: beside the running program.
     pub fn default_path() -> PathBuf {
         std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("xbcl-video.ini"))).unwrap_or_else(|| PathBuf::from("xbcl-video.ini"))
     }
 
+    /// Sets one setting by its file name. The error says what was wrong, for the debug console.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let (k, v) = (key.trim(), value.trim());
+        let bad = || format!("{k}: can't use \"{v}\"");
+        match k {
+            "window_scale" => self.window_scale = v.parse::<f32>().map_err(|_| bad())?.clamp(0.5, 4.0),
+            "filter" => {
+                self.filter = match v {
+                    "sharp" => Filter::Sharp,
+                    "smooth" => Filter::Smooth,
+                    _ => return Err(bad()),
+                }
+            }
+            "keep_aspect" => self.keep_aspect = parse_bool(v).ok_or_else(bad)?,
+            "fps_limit" => self.fps_limit = v.parse().map_err(|_| bad())?,
+            "show_fps" => self.show_fps = parse_bool(v).ok_or_else(bad)?,
+            "debug_view" => {
+                self.debug_view = match v {
+                    "normal" => DebugView::Normal,
+                    "textures" => DebugView::Textures,
+                    "vertex_colors" => DebugView::VertexColors,
+                    "raw_surface" => DebugView::RawSurface,
+                    _ => return Err(bad()),
+                }
+            }
+            "amd.use_vulkan" => self.amd.use_vulkan = parse_bool(v).ok_or_else(bad)?,
+            "amd.prefer_this_gpu" => self.amd.prefer_this_gpu = parse_bool(v).ok_or_else(bad)?,
+            "amd.upscaler" => self.amd.upscaler = parse_bool(v).ok_or_else(bad)?,
+            "amd.device" => {
+                self.handheld.device = match v {
+                    "auto" => Handheld::Auto,
+                    "rog_ally" => Handheld::RogAlly,
+                    "rog_ally_x" => Handheld::RogAllyX,
+                    "steam_deck" => Handheld::SteamDeck,
+                    _ => return Err(bad()),
+                }
+            }
+            "amd.power" => {
+                self.handheld.power = match v {
+                    "silent" => PowerMode::Silent,
+                    "performance" => PowerMode::Performance,
+                    "turbo" => PowerMode::Turbo,
+                    "manual" => PowerMode::Manual,
+                    _ => return Err(bad()),
+                }
+            }
+            "amd.tdp_watts" => self.handheld.tdp_watts = v.parse::<u32>().map_err(|_| bad())?.clamp(4, 54),
+            "nvidia.use_vulkan" => self.nvidia.use_vulkan = parse_bool(v).ok_or_else(bad)?,
+            "nvidia.prefer_this_gpu" => self.nvidia.prefer_this_gpu = parse_bool(v).ok_or_else(bad)?,
+            "nvidia.upscaler" => self.nvidia.upscaler = parse_bool(v).ok_or_else(bad)?,
+            _ => return Err(format!("{k}: no such setting")),
+        }
+        Ok(())
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
         for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let (k, v) = (k.trim(), v.trim());
-            match k {
-                "window_scale" => {
-                    if let Ok(x) = v.parse::<f32>() {
-                        s.window_scale = x.clamp(0.5, 4.0);
-                    }
-                }
-                "filter" => s.filter = if v == "sharp" { Filter::Sharp } else { Filter::Smooth },
-                "keep_aspect" => s.keep_aspect = parse_bool(v).unwrap_or(s.keep_aspect),
-                "fps_limit" => s.fps_limit = v.parse().unwrap_or(s.fps_limit),
-                "show_fps" => s.show_fps = parse_bool(v).unwrap_or(s.show_fps),
-                "debug_view" => {
-                    s.debug_view = match v {
-                        "textures" => DebugView::Textures,
-                        "vertex_colors" => DebugView::VertexColors,
-                        "raw_surface" => DebugView::RawSurface,
-                        _ => DebugView::Normal,
-                    }
-                }
-                "amd.use_vulkan" => s.amd.use_vulkan = parse_bool(v).unwrap_or(false),
-                "amd.prefer_this_gpu" => s.amd.prefer_this_gpu = parse_bool(v).unwrap_or(true),
-                "amd.upscaler" => s.amd.upscaler = parse_bool(v).unwrap_or(false),
-                "nvidia.use_vulkan" => s.nvidia.use_vulkan = parse_bool(v).unwrap_or(false),
-                "nvidia.prefer_this_gpu" => s.nvidia.prefer_this_gpu = parse_bool(v).unwrap_or(true),
-                "nvidia.upscaler" => s.nvidia.upscaler = parse_bool(v).unwrap_or(false),
-                _ => {}
+            if let Some((k, v)) = line.split_once('=') {
+                let _ = s.set(k, v); // a bad or unknown line keeps the default
             }
         }
         s
@@ -115,7 +196,7 @@ impl VideoSettings {
     pub fn to_text(&self) -> String {
         let b = |x: bool| if x { "1" } else { "0" };
         format!(
-            "window_scale={}\nfilter={}\nkeep_aspect={}\nfps_limit={}\nshow_fps={}\ndebug_view={}\namd.use_vulkan={}\namd.prefer_this_gpu={}\namd.upscaler={}\nnvidia.use_vulkan={}\nnvidia.prefer_this_gpu={}\nnvidia.upscaler={}\n",
+            "window_scale={}\nfilter={}\nkeep_aspect={}\nfps_limit={}\nshow_fps={}\ndebug_view={}\namd.use_vulkan={}\namd.prefer_this_gpu={}\namd.upscaler={}\namd.device={}\namd.power={}\namd.tdp_watts={}\nnvidia.use_vulkan={}\nnvidia.prefer_this_gpu={}\nnvidia.upscaler={}\n",
             self.window_scale,
             if self.filter == Filter::Sharp { "sharp" } else { "smooth" },
             b(self.keep_aspect),
@@ -130,6 +211,19 @@ impl VideoSettings {
             b(self.amd.use_vulkan),
             b(self.amd.prefer_this_gpu),
             b(self.amd.upscaler),
+            match self.handheld.device {
+                Handheld::Auto => "auto",
+                Handheld::RogAlly => "rog_ally",
+                Handheld::RogAllyX => "rog_ally_x",
+                Handheld::SteamDeck => "steam_deck",
+            },
+            match self.handheld.power {
+                PowerMode::Silent => "silent",
+                PowerMode::Performance => "performance",
+                PowerMode::Turbo => "turbo",
+                PowerMode::Manual => "manual",
+            },
+            self.handheld.tdp_watts,
             b(self.nvidia.use_vulkan),
             b(self.nvidia.prefer_this_gpu),
             b(self.nvidia.upscaler),
@@ -158,6 +252,7 @@ mod tests {
         s.fps_limit = 0;
         s.debug_view = DebugView::Textures;
         s.nvidia.use_vulkan = true;
+        s.handheld = HandheldSettings { device: Handheld::RogAllyX, power: PowerMode::Manual, tdp_watts: 25 };
         assert_eq!(VideoSettings::parse(&s.to_text()), s);
     }
 
@@ -170,8 +265,21 @@ mod tests {
     }
 
     #[test]
-    fn silly_values_are_clamped_or_ignored() {
+    fn silly_values_are_clamped_or_refused_with_a_reason() {
         assert_eq!(VideoSettings::parse("window_scale=99\n").window_scale, 4.0);
-        assert!(VideoSettings::parse("show_fps=maybe\n").show_fps);
+        let mut s = VideoSettings::default();
+        assert!(s.set("show_fps", "maybe").unwrap_err().contains("show_fps"));
+        assert!(s.set("nope", "1").unwrap_err().contains("no such setting"));
+        assert!(s.set("amd.tdp_watts", "1000").is_ok());
+        assert_eq!(s.handheld.tdp_watts, 54);
+    }
+
+    #[test]
+    fn machines_are_told_apart_by_their_bios_product_name() {
+        assert_eq!(classify_machine("ROG Ally RC71L"), Some(Handheld::RogAlly));
+        assert_eq!(classify_machine("ROG Ally X RC72LA"), Some(Handheld::RogAllyX));
+        assert_eq!(classify_machine("Jupiter"), Some(Handheld::SteamDeck));
+        assert_eq!(classify_machine("Galileo"), Some(Handheld::SteamDeck));
+        assert_eq!(classify_machine("Some Desktop"), None);
     }
 }
