@@ -43,6 +43,8 @@ enum Stop {
     Unimplemented(&'static str),
     /// The game passed the kernel a bad pointer where there's no status to answer with.
     BadAddress(&'static str),
+    /// The person closed the window.
+    Closed,
     /// The game touched something we can't handle (reserved for the GPU/MMIO work).
     Crashed(String),
 }
@@ -762,6 +764,22 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
 
     // 6. Wait for it to end, or for the time to run out.
     let rt = rt();
+    // With `--window` the picture is shown live and the keyboard drives the pad; the run lasts until
+    // the window is closed (or the game stops, or the time limit passes).
+    if std::env::var_os("XBCL_WINDOW").is_some() {
+        let started = std::time::Instant::now();
+        crate::window::run(
+            "XBCL",
+            || {
+                let display = rt.shared.with(|k, _| k.display).map(|d| (d.frame_buffer, d.pitch));
+                rt.gpu.try_lock().ok().and_then(|g| g.frame(&HostMemory, display))
+            },
+            |pad| rt.peripherals.lock().unwrap_or_else(|e| e.into_inner()).set_pad(pad),
+            || rt.stop.lock().unwrap_or_else(|e| e.into_inner()).is_some() || started.elapsed() >= Duration::from_secs(seconds),
+        );
+        rt.stop(Stop::Closed);
+    }
+    let rt = RUNTIME.get().expect("runtime");
     let guard = rt.stop.lock().unwrap_or_else(|e| e.into_inner());
     let (guard, _) = rt.stop_changed.wait_timeout_while(guard, Duration::from_secs(seconds), |s| s.is_none()).unwrap_or_else(|e| e.into_inner());
     let stop = guard.clone();
@@ -784,6 +802,9 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         }
         Some(Stop::BadAddress(name)) => {
             let _ = writeln!(out, "Result: {name} was handed a bad pointer");
+        }
+        Some(Stop::Closed) => {
+            let _ = writeln!(out, "Result: the window was closed");
         }
         Some(Stop::Crashed(why)) => {
             let _ = writeln!(out, "Result: {why}");

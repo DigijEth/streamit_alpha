@@ -27,6 +27,13 @@ fn main() {
     if !mounts.is_empty() {
         std::env::set_var("XBCL_MOUNTS", mounts.join(";"));
     }
+    // `--window` shows the picture in a window (arrow keys, Enter, Z, X, A, S, Q, W, Esc); with no
+    // time given it runs until the window is closed.
+    let windowed = args.iter().any(|a| a == "--window");
+    if windowed {
+        std::env::set_var("XBCL_WINDOW", "1");
+    }
+    let seconds = if windowed && args.get(1).is_none_or(|s| s.starts_with("--")) { 86_400 } else { seconds };
     let dump = args.iter().position(|a| a == "--dump-frame").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     match xbcl_runner::run_xbe(std::path::Path::new(path), seconds, dump.as_deref()) {
         Ok(report) => print!("{report}"),

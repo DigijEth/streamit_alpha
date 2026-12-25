@@ -14,6 +14,12 @@ This repository builds two apps, and each entry says which one it affects:
 ## [Unreleased]
 
 ### Added
+- **Server:** `xbcl-run32 <game.xbe> --window` shows the game's picture live in a
+  window (about 60 fps, scaled to the window) and turns the keyboard into the
+  gamepad: arrow keys = D-pad, Enter = Start, Backspace = Back, Z/X/A/S =
+  A/B/X/Y, Q/W = triggers, Esc or the close button ends the run. With no time
+  given it runs until the window is closed. Add `--mount C=<folder>` to run
+  the dashboard.
 - **Server:** the audio output interface (the AC'97 "PCM out" DMA engine) is
   modelled: the game's buffer list is walked at 48 kHz, completion and
   end-of-list statuses are raised (and acknowledged by writing ones), and the

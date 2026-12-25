@@ -31,6 +31,8 @@ pub mod stubs;
 mod host;
 #[cfg(all(windows, target_arch = "x86"))]
 mod run;
+#[cfg(all(windows, target_arch = "x86"))]
+mod window;
 
 #[cfg(all(windows, target_arch = "x86"))]
 pub use run::run_xbe;
