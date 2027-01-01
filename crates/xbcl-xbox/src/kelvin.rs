@@ -200,6 +200,7 @@ pub struct Kelvin {
     pub skipped_offscreen: u64,
     /// A description of the first draw call, for reports.
     pub first_draw: Option<String>,
+    pub first_behind: Option<String>,
     /// The methods that arrived just before the first draw (a rolling window, frozen at it).
     recent_methods: std::collections::VecDeque<(u32, u32)>,
     pub methods_before_first_draw: Vec<(u32, u32)>,
@@ -591,6 +592,9 @@ impl Kelvin {
         if self.pitch == 0 || v.iter().any(|o| o.o[0][3] <= 0.0) {
             self.triangles_skipped += 1;
             self.skipped_behind += 1;
+            if self.first_behind.is_none() {
+                self.first_behind = Some(format!("pitch {} verts {:?} exec_mode {:#x} program[0..3]=[{}]", self.pitch, v.map(|o| o.o[0]), self.exec_mode, self.vp.program.iter().take(3).map(crate::vsh::describe).collect::<Vec<_>>().join(" | ")));
+            }
             return;
         }
         let zs: [f32; 3] = std::array::from_fn(|i| v[i].o[0][2]);

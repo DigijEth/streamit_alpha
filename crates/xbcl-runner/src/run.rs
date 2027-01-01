@@ -931,6 +931,9 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
             if !gpu.kelvin.methods_before_first_draw.is_empty() {
                 let _ = writeln!(out, "  methods before the first draw: {}", gpu.kelvin.methods_before_first_draw.iter().map(|(m, d)| format!("{m:x}={d:x}")).collect::<Vec<_>>().join(" "));
             }
+            if let Some(b) = &gpu.kelvin.first_behind {
+                let _ = writeln!(out, "  first triangle skipped as behind the camera: {b}");
+            }
             if let Some(d) = &gpu.kelvin.first_draw {
                 let _ = writeln!(out, "  first draw: {d}");
             }
