@@ -60,6 +60,8 @@ const FILE_INTERNAL_INFORMATION: u32 = 6;
 const FILE_DISPOSITION_INFORMATION: u32 = 13;
 const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
+/// "Reserve this much space" (the file's length stays as it is). Halo sets one on every cache file and its save file.
+const FILE_ALLOCATION_INFORMATION: u32 = 19;
 const FILE_NETWORK_OPEN_INFORMATION: u32 = 34;
 
 /// Sizes of the info structs as the kernel lays them out (with padding).
@@ -600,6 +602,16 @@ impl Kernel {
                 let resized = fs::OpenOptions::new().write(true).open(&host).and_then(|f| f.set_len(new_len));
                 if resized.is_err() {
                     return fail(mem, iosb, STATUS_ACCESS_DENIED);
+                }
+            }
+            // Reserving space: the host file system grows files as they are written, so there is nothing
+            // to do, but the call has to succeed (a game that sees it fail may treat the file as unusable).
+            FILE_ALLOCATION_INFORMATION => {
+                if !writable || directory {
+                    return fail(mem, iosb, STATUS_ACCESS_DENIED);
+                }
+                if length < 8 || mem.read_u64(info).is_none() {
+                    return fail(mem, iosb, STATUS_INFO_LENGTH_MISMATCH);
                 }
             }
             _ => return fail(mem, iosb, STATUS_INVALID_INFO_CLASS),

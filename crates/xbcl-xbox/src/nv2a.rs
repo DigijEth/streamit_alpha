@@ -124,6 +124,8 @@ pub struct Nv2a {
     current_channel: u32,
     /// How the last command-buffer run ended.
     pub last_exec: String,
+    /// Every command-buffer kick (channel, from, to), for the report.
+    pub kick_log: Vec<(u32, u32, u32)>,
     header_ring: std::collections::VecDeque<(u32, u32)>,
     /// The last dozen command headers (and their offsets) when a suspiciously long one appeared.
     pub suspicious_headers: Option<Vec<(u32, u32)>>,
@@ -175,7 +177,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), flip_stalled: false, flip_stall_asked: false, nop_stalled: false, nop_asked: false, kick_count: 0, current_channel: 0, last_exec: String::new(), header_ring: std::collections::VecDeque::new(), suspicious_headers: None, bad_semaphore: None, long_runs: Vec::new(), copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), flip_stalled: false, flip_stall_asked: false, nop_stalled: false, nop_asked: false, kick_count: 0, current_channel: 0, last_exec: String::new(), kick_log: Vec::new(), header_ring: std::collections::VecDeque::new(), suspicious_headers: None, bad_semaphore: None, long_runs: Vec::new(), copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -272,16 +274,31 @@ impl Nv2a {
         // (+0x44) to catch up. For now the chip "executes" a buffer by taking it
         // in instantly: GET jumps to PUT. Real command execution comes next, and
         // will read the buffer between the old GET and the new PUT.
+        // A game that writes GET itself is pointing the command processor at a new buffer (Halo does this
+        // to move from its start-up buffer to the real one): whatever was waiting to run is dropped.
+        if (USER_BASE..USER_END).contains(&aligned) && aligned & 0xFFFF == USER_DMA_GET {
+            let channel = (aligned - USER_BASE) >> 16;
+            self.kicks.retain(|k| k.channel != channel);
+            if self.flip_stalled || self.nop_stalled {
+                self.flip_stalled = false;
+                self.nop_stalled = false;
+            }
+        }
         if (USER_BASE..USER_END).contains(&aligned) && aligned & 0xFFFF == USER_DMA_PUT {
             let channel = (aligned - USER_BASE) >> 16;
             let put = self.regs[&aligned];
-            let old_get = self.regs.get(&(aligned + 4)).copied().unwrap_or(0);
+            // A new kick carries on from where the last pending one ends (one held at a stall hasn't
+            // reached its end yet), else from where the chip has got to.
+            let old_get = self.kicks.iter().rev().find(|k| k.channel == channel).map(|k| k.to).unwrap_or_else(|| self.regs.get(&(aligned + 4)).copied().unwrap_or(0));
             self.kicks.push(Kick { channel, from: old_get, to: put });
+            if self.kick_log.len() < 40 {
+                self.kick_log.push((channel, old_get, put));
+            }
             self.kick_count += 1;
             if let Some(slot) = self.last_put.get_mut(channel as usize) {
                 *slot = put;
             }
-            self.regs.insert(aligned + 4, put);
+            // GET is moved by the chip as it works through the buffer (see `execute`), not here.
         }
         self.record(Access { offset, size, value, write: true });
     }
@@ -398,6 +415,10 @@ impl Nv2a {
                     }
                 }
             }
+            // Where the chip has got to is what the game sees in GET: the end of the kick when it ran through.
+            if at == kick.to || budget == 0 {
+                self.regs.insert(USER_BASE + (kick.channel << 16) + USER_DMA_GET, at);
+            }
             if budget == 0 {
                 self.last_exec = format!("stopped: ran out of budget at {at:#x} (kick {:#x}..{:#x})", kick.from, kick.to);
             } else if at == kick.to {
@@ -446,6 +467,13 @@ impl Nv2a {
     /// `count` words of instance memory starting at byte `offset`, as hex text (for reports).
     pub fn pramin_words(&self, offset: u32, count: u32) -> Vec<String> {
         (0..count).map(|i| format!("{:x}", self.regs.get(&(PRAMIN_BASE + offset + i * 4)).copied().unwrap_or(0))).collect()
+    }
+
+    /// Every register that holds a value between `lo` and `hi`, in address order (for reports).
+    pub fn registers_between(&self, lo: u32, hi: u32) -> Vec<(u32, u32)> {
+        let mut v: Vec<(u32, u32)> = self.regs.iter().filter(|(&o, _)| o >= lo && o < hi).map(|(&o, &x)| (o, x)).collect();
+        v.sort();
+        v
     }
 
     /// A register's stored value (for reports).
@@ -778,11 +806,14 @@ mod tests {
 
     #[test]
     fn the_command_processor_catches_up_instantly() {
+        use crate::memory::FlatMemory;
         let mut gpu = Nv2a::new();
-        gpu.write(MMIO_BASE + 0x80_0040, 4, 0x1234);
-        assert_eq!(gpu.read(MMIO_BASE + 0x80_0044, 4), 0x1234, "GET follows PUT on channel 0");
-        gpu.write(MMIO_BASE + 0x81_0040, 4, 0x99);
-        assert_eq!(gpu.read(MMIO_BASE + 0x81_0044, 4), 0x99, "and on channel 1");
+        let mut mem = FlatMemory::new(0x1000, 0x200);
+        gpu.write(MMIO_BASE + 0x80_0040, 4, 0x40);
+        gpu.write(MMIO_BASE + 0x81_0040, 4, 0x20);
+        gpu.execute(&mut mem, 0x1000);
+        assert_eq!(gpu.read(MMIO_BASE + 0x80_0044, 4), 0x40, "GET reaches PUT on channel 0 once the buffer has been run");
+        assert_eq!(gpu.read(MMIO_BASE + 0x81_0044, 4), 0x20, "and on channel 1");
     }
 
     #[test]

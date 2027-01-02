@@ -426,6 +426,8 @@ extern "system" {
 /// Where the chip-access histogram lives, so the report can read it.
 static HOT_GPU_EIPS: std::sync::OnceLock<&'static std::sync::Mutex<Option<HashMap<u32, u64>>>> = std::sync::OnceLock::new();
 
+static HOT_CALLERS: std::sync::LazyLock<Mutex<HashMap<u32, Vec<u32>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn sample_eip(native_id: u32) -> Option<u32> {
     sample_regs(native_id).map(|r| r[46])
 }
@@ -679,10 +681,13 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
 
     // The tick counter: a real kernel bumps it every millisecond.
     if let Some(at) = tick_count_at {
+        // Windows sleeps in steps of about 15 ms, so counting wakeups would run the clock more than ten
+        // times slow; the value is taken from the real elapsed time instead (one tick per millisecond).
+        let started = std::time::Instant::now();
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(1));
             // SAFETY: `at` is our own committed block; a racy 32-bit write is how the real one works.
-            unsafe { (at as usize as *mut u32).write_volatile((at as usize as *const u32).read_volatile().wrapping_add(1)) };
+            unsafe { (at as usize as *mut u32).write_volatile(started.elapsed().as_millis() as u32) };
         });
     }
 
@@ -920,11 +925,34 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
             }
         }
     }
+    // `XBCL_DUMP=0xADDR:COUNT` prints COUNT 32-bit words of guest memory at the end of the run.
+    if let Ok(spec) = std::env::var("XBCL_DUMP") {
+        if let Some((a, n)) = spec.split_once(':') {
+            let at = u32::from_str_radix(a.trim_start_matches("0x"), 16).unwrap_or(0);
+            let n: u32 = n.parse().unwrap_or(16);
+            let mem = HostMemory;
+            let words: Vec<String> = (0..n).map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, at.wrapping_add(i * 4)).map_or("?".into(), |w| format!("{w:08x}"))).collect();
+            let _ = writeln!(out, "Memory at {at:#x}: {}", words.join(" "));
+        }
+    }
+    // `XBCL_REGS=0xLO-0xHI` lists the graphics chip's registers in that range (offsets from its base).
+    if let Ok(spec) = std::env::var("XBCL_REGS") {
+        if let Some((lo, hi)) = spec.split_once('-') {
+            let p = |t: &str| u32::from_str_radix(t.trim_start_matches("0x"), 16).unwrap_or(0);
+            let regs = rt.gpu.lock().unwrap_or_else(|e| e.into_inner()).registers_between(p(lo), p(hi));
+            let _ = writeln!(out, "Chip registers {spec}: {}", regs.iter().map(|(o, v)| format!("{o:#x}={v:#x}")).collect::<Vec<_>>().join(" "));
+        }
+    }
     if let Some(hot) = HOT_GPU_EIPS.get() {
         let map = hot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(map) = map.as_ref() {
             let mut v: Vec<(u32, u64)> = map.iter().map(|(&a, &n)| (a, n)).collect();
             v.sort_by(|a, b| b.1.cmp(&a.1));
+            for (a, _) in v.iter().take(3) {
+                if let Some(c) = HOT_CALLERS.lock().unwrap_or_else(|e| e.into_inner()).get(a) {
+                    let _ = writeln!(out, "  chip access at {a:#x}: stack code addresses {}", c.iter().map(|x| format!("{x:#x}")).collect::<Vec<_>>().join(" "));
+                }
+            }
             let _ = writeln!(out, "Game instructions touching the chip most: {}", v.iter().take(8).map(|(a, n)| format!("{} x{n}", rt.where_is(*a))).collect::<Vec<_>>().join(", "));
         }
     }
@@ -1243,7 +1271,18 @@ unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
                 {
                     // Which game instructions touch the chip most (a histogram for the report).
                     static HOT: std::sync::Mutex<Option<HashMap<u32, u64>>> = std::sync::Mutex::new(None);
-                    *HOT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(eip).or_insert(0) += 1;
+                    let hits = {
+                        let mut g = HOT.lock().unwrap_or_else(|e| e.into_inner());
+                        let n = g.get_or_insert_with(HashMap::new).entry(eip).or_insert(0);
+                        *n += 1;
+                        *n
+                    };
+                    if hits % 20_000 == 1 {
+                        // Who called: stack words that point into the game's code.
+                        let mem = HostMemory;
+                        let callers: Vec<u32> = (0..64).filter_map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4))).filter(|w| (0x11000..0x200000).contains(w)).take(10).collect();
+                        HOT_CALLERS.lock().unwrap_or_else(|e| e.into_inner()).insert(eip, callers);
+                    }
                     HOT_GPU_EIPS.get_or_init(|| &HOT);
                 }
                 if rt().gpu_sample_counter.fetch_add(1, Ordering::Relaxed) % 4096 == 0 {
@@ -1561,6 +1600,7 @@ fn stats_lines(rt: &Runtime) -> Vec<String> {
                 lines.push(format!("run header {:#x}; methods leading to the first odd semaphore offset: {}", g.kelvin.odd_header, t.iter().map(|(m, d)| format!("{m:x}={d:x}")).collect::<Vec<_>>().join(" ")));
             }
             lines.push(format!("distinct long command headers (count>16): {:x?}", g.long_runs));
+            lines.push(format!("kicks (channel, from, to): {}", g.kick_log.iter().map(|(c, f, t)| format!("{c}:{f:#x}..{t:#x}")).collect::<Vec<_>>().join(" ")));
             lines.push(format!("command stream: {} kicks, last PUT {:?}, GET reg {:#x}; {}", g.kick_count, g.last_put[0], g.reg(0x0080_0044), g.last_exec));
             lines.push(format!("gpu: {} triangles drawn ({} skipped, {} culled), {} draws, {} clears ({} depth, {} colour), target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.skipped_culled, g.kelvin.draw_calls, g.kelvin.clears, g.kelvin.z_clears, g.kelvin.color_clears));
             lines.push(format!("gpu interrupts: {}", g.interrupt_state().iter().map(|(n, v)| format!("{n}={v:#x}")).collect::<Vec<_>>().join(" ")));
