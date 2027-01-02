@@ -195,7 +195,8 @@ impl Runtime {
         static LOGGED: AtomicUsize = AtomicUsize::new(0);
         if let Some(path) = LOG.get_or_init(|| std::env::var_os("XBCL_CALL_LOG").map(Into::into)) {
             const KEYS: [&str; 8] = ["Event", "Semaphore", "Thread", "Dpc", "Interrupt", "Wait", "Mutant", "Timer"];
-            if KEYS.iter().any(|k| line.contains(k)) && LOGGED.fetch_add(1, Ordering::Relaxed) < 60_000 {
+            let all = std::env::var_os("XBCL_CALL_LOG_ALL").is_some();
+            if (all || KEYS.iter().any(|k| line.contains(k))) && LOGGED.fetch_add(1, Ordering::Relaxed) < if all { 400_000 } else { 60_000 } {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
                     let _ = writeln!(f, "{line}");
@@ -422,6 +423,9 @@ extern "system" {
 }
 
 /// Briefly pauses a thread and reads where it is executing.
+/// Where the chip-access histogram lives, so the report can read it.
+static HOT_GPU_EIPS: std::sync::OnceLock<&'static std::sync::Mutex<Option<HashMap<u32, u64>>>> = std::sync::OnceLock::new();
+
 fn sample_eip(native_id: u32) -> Option<u32> {
     sample_regs(native_id).map(|r| r[46])
 }
@@ -905,10 +909,23 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 if let Some(r) = sample_regs(native) {
                     let mem = HostMemory;
                     let peek = |a: u32| xbcl_xbox::GuestMemory::read_u32(&mem, a).map_or("?".to_string(), |v| format!("{v:#x}"));
+                    // The top of the stack, with anything that points into the game image or a module named:
+                    // the return addresses show who called whatever the thread is sitting in.
+                    let esp = r[49];
+                    let words: Vec<String> = (0..48).filter_map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4))).filter(|w| rt.regions.iter().any(|(n, s, e)| n.contains("game image") && w >= s && w < e)).map(|w| rt.where_is(w)).collect();
+                    let _ = writeln!(out, "  t{guest} stack (game-image addresses): {}", words.join(", "));
                     let _ = writeln!(out, "  t{guest} regs: eax={:#x} ecx={:#x} edx={:#x} esi={:#x} edi={:#x}; [edx]={} [esi]={} [esi+0x30]={} [esi+0x34]={}", r[44], r[43], r[42], r[40], r[39], peek(r[42]), peek(r[40]), peek(r[40].wrapping_add(0x30)), peek(r[40].wrapping_add(0x34)));
                 }
                 let _ = writeln!(out, "Thread t{guest} instruction pointer samples: {}", samples.iter().map(|e| rt.where_is(*e)).collect::<Vec<_>>().join(", "));
             }
+        }
+    }
+    if let Some(hot) = HOT_GPU_EIPS.get() {
+        let map = hot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = map.as_ref() {
+            let mut v: Vec<(u32, u64)> = map.iter().map(|(&a, &n)| (a, n)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            let _ = writeln!(out, "Game instructions touching the chip most: {}", v.iter().take(8).map(|(a, n)| format!("{} x{n}", rt.where_is(*a))).collect::<Vec<_>>().join(", "));
         }
     }
     if let Some(file) = dump_frame {
@@ -1223,6 +1240,12 @@ unsafe fn on_exception_inner(info: *const ExceptionPointers) -> i32 {
         match result {
             Ok(()) => {
                 rt().last_gpu_eip.store(eip, Ordering::Relaxed);
+                {
+                    // Which game instructions touch the chip most (a histogram for the report).
+                    static HOT: std::sync::Mutex<Option<HashMap<u32, u64>>> = std::sync::Mutex::new(None);
+                    *HOT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(eip).or_insert(0) += 1;
+                    HOT_GPU_EIPS.get_or_init(|| &HOT);
+                }
                 if rt().gpu_sample_counter.fetch_add(1, Ordering::Relaxed) % 4096 == 0 {
                     let mem = HostMemory;
                     let words: Vec<u32> = (0..24).filter_map(|i| xbcl_xbox::GuestMemory::read_u32(&mem, esp.wrapping_add(i * 4))).collect();
