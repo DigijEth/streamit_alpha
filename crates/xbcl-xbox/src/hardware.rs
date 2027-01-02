@@ -45,7 +45,10 @@ impl Kernel {
     /// object body to point at, so the handle itself stands in as the
     /// "pointer"; it's only ever handed back to `ObfDereferenceObject`.
     pub(crate) fn ob_reference_by_handle(&mut self, mem: &mut dyn GuestMemory, handle: u32, out: u32) -> Outcome {
-        if self.handles.get(handle).is_err() {
+        // -2 means "the calling thread" and -1 "the calling process" (NtCurrentThread / NtCurrentProcess):
+        // never in the handle table, and the XDK's thread code asks for its own thread this way.
+        let pseudo = handle == 0xFFFF_FFFE || handle == 0xFFFF_FFFF;
+        if !pseudo && self.handles.get(handle).is_err() {
             return Outcome::Return(STATUS_INVALID_HANDLE);
         }
         if out != 0 && !mem.write_u32(out, handle) {
