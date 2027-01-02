@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -189,6 +189,19 @@ impl Runtime {
     }
 
     fn note(&self, line: String) {
+        // `XBCL_CALL_LOG=<file>` keeps every call that creates, signals or waits on something (events,
+        // semaphores, threads, DPCs, interrupts, timers), to trace who is supposed to wake a stuck thread.
+        static LOG: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        static LOGGED: AtomicUsize = AtomicUsize::new(0);
+        if let Some(path) = LOG.get_or_init(|| std::env::var_os("XBCL_CALL_LOG").map(Into::into)) {
+            const KEYS: [&str; 8] = ["Event", "Semaphore", "Thread", "Dpc", "Interrupt", "Wait", "Mutant", "Timer"];
+            if KEYS.iter().any(|k| line.contains(k)) && LOGGED.fetch_add(1, Ordering::Relaxed) < 60_000 {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+        }
         let mut r = self.recent.lock().unwrap_or_else(|e| e.into_inner());
         if r.len() == 60 {
             r.pop_front();
@@ -886,7 +899,8 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         // so this is opt-in: set XBCL_SAMPLE=1.
         let sampling = std::env::var_os("XBCL_SAMPLE").is_some();
         for (guest, native) in ids.into_iter().filter(|_| sampling) {
-            let samples: Vec<u32> = (0..5).filter_map(|_| { let s = sample_eip(native); std::thread::sleep(Duration::from_millis(7)); s }).collect();
+            let count: usize = std::env::var("XBCL_SAMPLE").ok().and_then(|v| v.parse().ok()).filter(|&n| n > 1).unwrap_or(5);
+            let samples: Vec<u32> = (0..count).filter_map(|_| { let s = sample_eip(native); std::thread::sleep(Duration::from_millis(7)); s }).collect();
             if !samples.is_empty() {
                 if let Some(r) = sample_regs(native) {
                     let mem = HostMemory;

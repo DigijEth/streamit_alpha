@@ -55,6 +55,23 @@ const USER_BASE: u32 = 0x0080_0000;
 const USER_END: u32 = 0x00A0_0000;
 const USER_DMA_PUT: u32 = 0x40;
 const USER_REF: u32 = 0x48;
+/// Where the command processor has read up to (the game polls this to see the chip catching up).
+const USER_DMA_GET: u32 = 0x44;
+
+// The display flip protocol. PGRAPH_SURFACE holds three small counters: the index the 3D engine
+// writes the next finished picture to, the index the display has consumed up to, and how many
+// pictures take turns. The game's vblank handler advances the read index (by writing
+// PGRAPH_INCREMENT) once it has put a picture on screen.
+const PGRAPH_INTR: u32 = 0x0040_0100;
+const PGRAPH_INTR_ERROR: u32 = 1 << 20;
+const PGRAPH_NSOURCE: u32 = 0x0040_0108;
+const PGRAPH_TRAPPED_ADDR: u32 = 0x0040_0704;
+const PGRAPH_TRAPPED_DATA: u32 = 0x0040_0708;
+const PGRAPH_SURFACE: u32 = 0x0040_0710;
+const PGRAPH_INCREMENT: u32 = 0x0040_071C;
+const SURFACE_WRITE: (u32, u32) = (0x0070_0000, 20);
+const SURFACE_READ: (u32, u32) = (0x0700_0000, 24);
+const SURFACE_MODULO: (u32, u32) = (0x7000_0000, 28);
 /// The channel method that stores a number in the reference register.
 const METHOD_SET_REFERENCE: u32 = 0x50;
 const PTIMER_NUMERATOR: u32 = 0x0000_9200;
@@ -93,6 +110,14 @@ pub struct Nv2a {
     pub recent: std::collections::VecDeque<Access>,
     /// Command-buffer ranges the game has handed over that [`Nv2a::execute`] hasn't read yet.
     kicks: Vec<Kick>,
+    /// The command stream hit a flip-stall and is waiting for the display to catch up.
+    flip_stalled: bool,
+    /// A flip-stall was just asked for by the method being run (checked right after it).
+    flip_stall_asked: bool,
+    /// A software method call (a non-zero NO_OPERATION) is waiting for the game's interrupt handler to
+    /// acknowledge it; the command stream doesn't go on until it has.
+    nop_stalled: bool,
+    nop_asked: bool,
     /// How many times the game has moved a channel's PUT pointer.
     pub kick_count: u64,
     /// The channel whose command is being executed (handles are looked up per channel).
@@ -150,7 +175,7 @@ impl Default for Nv2a {
 
 impl Nv2a {
     pub fn new() -> Self {
-        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), kick_count: 0, current_channel: 0, last_exec: String::new(), header_ring: std::collections::VecDeque::new(), suspicious_headers: None, bad_semaphore: None, long_runs: Vec::new(), copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
+        Self { regs: HashMap::new(), started: Instant::now(), trace: Vec::new(), accesses: 0, counts: HashMap::new(), recent: std::collections::VecDeque::new(), kicks: Vec::new(), flip_stalled: false, flip_stall_asked: false, nop_stalled: false, nop_asked: false, kick_count: 0, current_channel: 0, last_exec: String::new(), header_ring: std::collections::VecDeque::new(), suspicious_headers: None, bad_semaphore: None, long_runs: Vec::new(), copies: 0, blits: 0, display_starts: Vec::new(), class_methods: HashMap::new(), last_put: [0; 32], commands: Vec::new(), method_counts: HashMap::new(), kelvin: crate::kelvin::Kelvin::default(), m2mf: [0; 8], surf2d: Surface2d::default(), blit: [0; 4], subchannel_class: [[0; 8]; 32], instance_memory: 0, initial_get: 0, channel_started: [false; 32] }
     }
 
     /// Nanoseconds since the chip "powered on", for the timer registers.
@@ -223,6 +248,16 @@ impl Nv2a {
             self.display_starts.push(value);
         }
         let old = self.regs.get(&aligned).copied().unwrap_or(0);
+        if aligned == PGRAPH_INCREMENT {
+            // The game says the display has taken a picture: advance the read index (bit 1 is the 3D one).
+            *self.regs.entry(0xFFFF_0000).or_insert(0) += 1;
+            if value & 2 != 0 {
+                let next = self.next_flip_index(self.surface_field(SURFACE_READ));
+                self.set_surface_field(SURFACE_READ, next);
+            }
+            self.record(Access { offset, size, value, write: true });
+            return;
+        }
         if is_write_one_to_clear(aligned) {
             // Interrupt-status registers: writing a 1 acknowledges (clears) that bit;
             // the written value is never stored. A game that acknowledges and then
@@ -267,7 +302,21 @@ impl Nv2a {
     /// command stream and poll the channel's reference register until the chip
     /// has reached it, which is how they wait for the GPU to finish.
     pub fn execute(&mut self, mem: &mut dyn crate::memory::GuestMemory, buffer: u32) {
-        for mut kick in std::mem::take(&mut self.kicks) {
+        // A stalled command stream stays put until the display has caught up (see `flip_stall_over`).
+        if self.flip_stalled {
+            if !self.flip_stall_over() {
+                return;
+            }
+            self.flip_stalled = false;
+        }
+        if self.nop_stalled {
+            if self.reg(PGRAPH_INTR) & PGRAPH_INTR_ERROR != 0 {
+                return;
+            }
+            self.nop_stalled = false;
+        }
+        let mut queue: std::collections::VecDeque<Kick> = std::mem::take(&mut self.kicks).into();
+        'kicks: while let Some(mut kick) = queue.pop_front() {
             let ch = (kick.channel as usize) & 31;
             if !self.channel_started[ch] {
                 self.channel_started[ch] = true;
@@ -325,6 +374,20 @@ impl Nv2a {
                         };
                         at = at.wrapping_add(4);
                         self.method(mem, kick.channel, subchannel, method, data);
+                        let flip_wait = std::mem::take(&mut self.flip_stall_asked) && !self.flip_stall_over();
+                        let nop_wait = std::mem::take(&mut self.nop_asked);
+                        if flip_wait || nop_wait {
+                            // Wait here: what is left of this kick (and every later one) runs once the
+                            // display advances. GET stays where the chip got to, as the game can see.
+                            self.flip_stalled = flip_wait;
+                            self.nop_stalled = nop_wait;
+                            self.last_exec = format!("flip-stall at {at:#x}: read {} write {} modulo {} (display increments so far: {})", self.surface_field(SURFACE_READ), self.surface_field(SURFACE_WRITE), self.surface_field(SURFACE_MODULO), self.reg(0xFFFF_0000));
+                            self.regs.insert(USER_BASE + (kick.channel << 16) + USER_DMA_GET, at);
+                            let mut rest: Vec<Kick> = vec![Kick { channel: kick.channel, from: at, to: kick.to }];
+                            rest.extend(queue.drain(..));
+                            self.kicks = rest;
+                            break 'kicks;
+                        }
                         if increasing {
                             // The vertex-data ports (0x1800 and up) swallow the rest of a burst: an
                             // increasing run that reaches 0x1800 (index data after a Begin) stays there.
@@ -471,6 +534,29 @@ impl Nv2a {
         self.copies += 1;
     }
 
+    fn surface_field(&self, (mask, shift): (u32, u32)) -> u32 {
+        (self.regs.get(&PGRAPH_SURFACE).copied().unwrap_or(0) & mask) >> shift
+    }
+
+    fn set_surface_field(&mut self, (mask, shift): (u32, u32), value: u32) {
+        let old = self.regs.get(&PGRAPH_SURFACE).copied().unwrap_or(0);
+        self.regs.insert(PGRAPH_SURFACE, (old & !mask) | ((value << shift) & mask));
+    }
+
+    /// `(index + 1) % modulo`, leaving an index alone if the modulo was never set.
+    fn next_flip_index(&self, index: u32) -> u32 {
+        match self.surface_field(SURFACE_MODULO) {
+            0 => 0,
+            modulo => (index + 1) % modulo,
+        }
+    }
+
+    /// The flip-stall is over once the display side is not level with the 3D side
+    /// (read index differs from write index).
+    fn flip_stall_over(&self) -> bool {
+        self.surface_field(SURFACE_READ) != self.surface_field(SURFACE_WRITE)
+    }
+
     fn method(&mut self, mem: &mut dyn crate::memory::GuestMemory, channel: u32, subchannel: u32, method: u32, data: u32) {
         self.current_channel = channel;
         *self.method_counts.entry(method).or_insert(0) += 1;
@@ -507,6 +593,28 @@ impl Nv2a {
         // Subchannel 0 is always the 3D engine in the streams seen; other subchannels are routed by
         // the class of the object bound to them.
         if (subchannel == 0 || class == 0x97) && method >= 0x100 {
+            match method {
+                0x120 => self.set_surface_field(SURFACE_READ, data),
+                0x124 => self.set_surface_field(SURFACE_WRITE, data),
+                0x128 => self.set_surface_field(SURFACE_MODULO, data),
+                0x12C => {
+                    let next = self.next_flip_index(self.surface_field(SURFACE_WRITE));
+                    self.set_surface_field(SURFACE_WRITE, next);
+                }
+                0x130 => self.flip_stall_asked = true,
+                0x100 if data != 0 => {
+                    // The XDK's Direct3D uses a NO_OPERATION with a value as a call into the game's own
+                    // interrupt handler (a "software method"): the chip records which method, channel and
+                    // value, raises the PGRAPH error interrupt and holds the command stream until the handler
+                    // has acknowledged it. Halo's handler does the display flips and fence bookkeeping.
+                    self.regs.insert(PGRAPH_TRAPPED_ADDR, (channel << 20) | ((subchannel & 7) << 16) | (method & 0x1FFF));
+                    self.regs.insert(PGRAPH_TRAPPED_DATA, data);
+                    self.regs.insert(PGRAPH_NSOURCE, 1);
+                    *self.regs.entry(PGRAPH_INTR).or_insert(0) |= PGRAPH_INTR_ERROR;
+                    self.nop_asked = true;
+                }
+                _ => {}
+            }
             self.kelvin.method(mem, method, data);
         } else if class == 0x39 {
             self.copy_engine(mem, method, data);
