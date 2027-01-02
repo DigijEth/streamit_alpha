@@ -30,6 +30,14 @@ const AC97_GLOBAL_STATUS: u32 = 0xFEC0_0130;
 const AC97_POWER_STATUS: u32 = 0xFEC0_0024; // the 16-bit register at +0x26 sits in this word
 /// See the note where it is read.
 const APU_FRONT_END_STATUS: u32 = 0xFE82_0010;
+/// The audio chip's interrupt status (write 1 to clear) and enable registers (NV_PAPU_ISTS / NV_PAPU_IEN).
+const APU_ISTS: u32 = 0xFE80_1000;
+const APU_IEN: u32 = 0xFE80_1004;
+/// Status bit 0 is "some enabled interrupt is pending". Bit 4 is the front end's *trap* (the driver
+/// asks for it and then reads why), bit 5 a notify and bit 6 a voice event. Nothing raises them yet:
+/// they are never periodic, so the audio chip stays quiet until a model of the front end exists.
+const APU_ISTS_GLOBAL: u32 = 1;
+pub const APU_ISTS_FRONT_END_TRAP: u32 = 1 << 4;
 
 // OHCI register offsets (from the OpenHCI specification).
 const HC_REVISION: u32 = 0x00;
@@ -103,8 +111,12 @@ pub struct Peripherals {
     pub usb: [crate::usb::Ohci; 2],
     plain: HashMap<u32, u32>,
     pub trace: Vec<Access>,
+    /// The audio chip's (0xFE800000) accesses, in order, for working out what a game's audio start-up is waiting for.
+    pub apu_trace: Vec<Access>,
     /// Milliseconds of audio engine time run.
     pub audio_ticks: u64,
+    /// Which of the audio chip's interrupts are pending (NV_PAPU_ISTS, without the derived global bit).
+    apu_pending: u32,
     identity: Vec<(u32, u32)>,
     pub accesses: u64,
     pub counts: HashMap<u32, u64>,
@@ -113,6 +125,7 @@ pub struct Peripherals {
 }
 
 const TRACE_LIMIT: usize = 100;
+const APU_TRACE_LIMIT: usize = 3000;
 
 impl Peripherals {
     pub fn new() -> Self {
@@ -121,8 +134,10 @@ impl Peripherals {
             usb: [crate::usb::Ohci::new(true), crate::usb::Ohci::new(false)],
             plain: HashMap::new(),
             trace: Vec::new(),
+            apu_trace: Vec::new(),
             accesses: 0,
             audio_ticks: 0,
+            apu_pending: 0,
             identity: Vec::new(),
             counts: HashMap::new(),
             recent: std::collections::VecDeque::new(),
@@ -249,6 +264,7 @@ impl Peripherals {
             // report it already well past that. (The register's meaning is inferred
             // from that loop, not documented.)
             None if aligned == APU_FRONT_END_STATUS => 0x1000,
+            None if aligned == APU_ISTS => self.apu_status(),
             // The AC'97 audio codec: "primary codec ready" in the global status register
             // (bit 8), and "all sections ready" (low four bits) in the codec's power
             // status register. DirectSound waits for both before it will start.
@@ -279,6 +295,8 @@ impl Peripherals {
                 // OHCI registers are 32-bit; the library always writes whole words.
                 ohci_write(&mut self.usb[n], off, value);
             }
+            // Writing a 1 to a status bit acknowledges (clears) it; the value is never stored.
+            None if aligned == APU_ISTS => self.apu_pending &= !((value << shift) & mask),
             None => {
                 let old = self.plain.get(&aligned).copied().unwrap_or(0);
                 let mut new = merged(old);
@@ -303,6 +321,24 @@ impl Peripherals {
         self.record(Access { addr, size, value, write: true });
     }
 
+    /// NV_PAPU_ISTS as the game reads it: the pending bits, plus bit 0 when any of them is also enabled.
+    fn apu_status(&self) -> u32 {
+        let enabled = self.plain.get(&APU_IEN).copied().unwrap_or(0);
+        self.apu_pending | if self.apu_pending & enabled & !APU_ISTS_GLOBAL != 0 { APU_ISTS_GLOBAL } else { 0 }
+    }
+
+    /// Marks one of the audio chip's interrupts pending (`APU_ISTS_*`).
+    pub fn raise_apu(&mut self, bit: u32) {
+        self.apu_pending |= bit;
+    }
+
+    /// Whether the audio chip's interrupt line is asserted: something is pending and enabled.
+    /// Called every millisecond; the runner then runs the game's handler.
+    pub fn process_apu(&mut self) -> bool {
+        let enabled = self.plain.get(&APU_IEN).copied().unwrap_or(0);
+        self.apu_pending & enabled & !APU_ISTS_GLOBAL != 0
+    }
+
     fn record(&mut self, a: Access) {
         self.accesses += 1;
         *self.counts.entry(a.addr & !3).or_insert(0) += 1;
@@ -313,12 +349,41 @@ impl Peripherals {
         if self.trace.len() < TRACE_LIMIT {
             self.trace.push(a);
         }
+        if a.addr >> 19 == 0xFE8_00000u32 >> 19 && self.apu_trace.len() < APU_TRACE_LIMIT {
+            self.apu_trace.push(a);
+            // `XBCL_APU_TRACE=<file>` also writes each one out as it happens (the report can't always get at this).
+            if let Some(path) = std::env::var_os("XBCL_APU_TRACE") {
+                use std::io::Write;
+                match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    Ok(mut f) => {
+                        let _ = writeln!(f, "{} {:#010x} {:#x}", if a.write { "w" } else { "r" }, a.addr, a.value);
+                    }
+                    Err(e) if self.apu_trace.len() == 1 => eprintln!("can't write the audio trace to {}: {e}", path.to_string_lossy()),
+                    Err(_) => {}
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audio_chip_raises_an_interrupt_only_when_enabled_and_a_write_of_one_acknowledges() {
+        let mut p = Peripherals::new();
+        p.raise_apu(APU_ISTS_FRONT_END_TRAP);
+        assert!(!p.process_apu(), "not enabled yet");
+        assert_eq!(p.read(APU_ISTS, 4), APU_ISTS_FRONT_END_TRAP, "pending, but no global bit without the enable");
+        p.write(APU_IEN, 4, 0x11);
+        assert!(p.process_apu());
+        let status = p.read(APU_ISTS, 4);
+        assert_eq!(status, APU_ISTS_GLOBAL | APU_ISTS_FRONT_END_TRAP);
+        p.write(APU_ISTS, 4, status); // acknowledge what was seen
+        assert_eq!(p.read(APU_ISTS, 4), 0);
+        assert!(!p.process_apu());
+    }
 
     #[test]
     fn the_windows_are_recognised() {

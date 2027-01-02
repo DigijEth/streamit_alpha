@@ -87,18 +87,16 @@ impl Kernel {
     /// Returns one entry per call in the directory-information layout (names are ANSI on the Xbox).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn nt_query_directory_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, info: u32, length: u32, mask_ptr: u32, restart: u32) -> u32 {
-        let (host, pos, is_dir) = match self.handles.get(handle) {
-            Ok(Object::File(f)) => (f.host.clone(), f.pos, f.directory),
+        let (path, pos, is_dir) = match self.handles.get(handle) {
+            Ok(Object::File(f)) => (f.path.clone(), f.pos, f.directory),
             _ => return STATUS_INVALID_HANDLE,
         };
         if !is_dir {
             return STATUS_INVALID_PARAMETER;
         }
         let mask = if mask_ptr == 0 { None } else { crate::files::read_ansi_string_pub(mem, mask_ptr) };
-        let mut names: Vec<(String, std::fs::Metadata)> = std::fs::read_dir(&host)
-            .map(|rd| rd.flatten().filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.metadata().ok()?))).collect())
-            .unwrap_or_default();
-        names.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        // The file layer merges the game folder (or disc) with the overlay, already sorted by name.
+        let names: Vec<(String, xbcl_common::vfs::Stat)> = self.vfs.list(&path).map(|l| l.into_iter().map(|i| (i.name, i.stat)).collect()).unwrap_or_default();
         let start = if restart & 0xFF != 0 { 0 } else { pos as usize };
         let found = names.iter().enumerate().skip(start).find(|(_, (n, _))| mask.as_deref().is_none_or(|m| m == "*" || matches_mask(m, n)));
         let Some((index, (name, meta))) = found else {
@@ -110,18 +108,19 @@ impl Kernel {
             crate::files::write_iosb_pub(mem, iosb, crate::kernel::STATUS_BUFFER_OVERFLOW, 0);
             return crate::kernel::STATUS_BUFFER_OVERFLOW;
         }
-        let nt_time = |t: std::io::Result<std::time::SystemTime>| -> u64 {
-            t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| 116_444_736_000_000_000 + (d.as_nanos() / 100) as u64)
+        // A file on a disc image carries no time; zero is what the rest of the file layer reports too.
+        let nt_time = |t: Option<std::time::SystemTime>| -> u64 {
+            t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| 116_444_736_000_000_000 + (d.as_nanos() / 100) as u64)
         };
         let mut b = vec![0u8; needed as usize];
         b[4..8].copy_from_slice(&(index as u32).to_le_bytes()); // file index
-        for (i, t) in [meta.created(), meta.accessed(), meta.modified(), meta.modified()].into_iter().enumerate() {
-            b[8 + 8 * i..16 + 8 * i].copy_from_slice(&nt_time(t).to_le_bytes());
+        for i in 0..4 {
+            b[8 + 8 * i..16 + 8 * i].copy_from_slice(&nt_time(meta.modified).to_le_bytes());
         }
-        let size = if meta.is_dir() { 0 } else { meta.len() };
+        let size = if meta.is_dir { 0 } else { meta.size };
         b[40..48].copy_from_slice(&size.to_le_bytes());
         b[48..56].copy_from_slice(&size.next_multiple_of(16384).to_le_bytes());
-        b[56..60].copy_from_slice(&(if meta.is_dir() { 0x10u32 } else { 0x80 }).to_le_bytes());
+        b[56..60].copy_from_slice(&(if meta.is_dir { 0x10u32 } else { 0x80 }).to_le_bytes());
         b[60..64].copy_from_slice(&(name.len() as u32).to_le_bytes());
         b[64..].copy_from_slice(name.as_bytes());
         if !mem.write(info, &b) {

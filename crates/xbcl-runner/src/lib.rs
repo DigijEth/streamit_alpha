@@ -23,6 +23,7 @@
 /// The start of the error for "Windows already uses the game's address range", so a caller can retry.
 pub const ADDRESS_CLASH: &str = "couldn't reserve the game's own address range";
 
+pub mod library;
 pub mod mmio;
 pub mod png;
 pub mod control;

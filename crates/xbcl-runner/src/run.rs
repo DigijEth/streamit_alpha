@@ -439,6 +439,8 @@ const USB0_VECTOR: u32 = 0x31;
 const USB1_VECTOR: u32 = 0x39;
 /// The AC'97 audio interface (bus level 6).
 const AUDIO_VECTOR: u32 = 0x36;
+/// The audio chip's own interrupt (IRQ 5); the AC'97 codec above is IRQ 6.
+const APU_VECTOR: u32 = 0x35;
 
 /// Calls every connected interrupt handler registered for `vector`, on the calling thread (which
 /// must be a guest thread with its thread block installed).
@@ -483,12 +485,34 @@ fn find_xbe(path: &Path) -> Result<PathBuf, String> {
 
 /// Runs the game for up to `seconds` and reports how it went.
 pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<String, String> {
-    let xbe_path = find_xbe(path)?;
-    let data = std::fs::read(&xbe_path).map_err(|e| format!("can't read {}: {e}", xbe_path.display()))?;
+    // A disc image (an XISO) is played in place: its `default.xbe` is read from the image and the
+    // image itself becomes D:, so nothing is extracted. Anything else is an XBE or a game folder.
+    let disc: Option<xbcl_common::vfs::SharedDisc> = if path.is_file() && xbcl_common::xiso::Xiso::open_file(path).is_ok() {
+        Some(std::sync::Arc::new(std::sync::Mutex::new(xbcl_common::xiso::Xiso::open_file(path).map_err(|e| e.to_string())?)))
+    } else {
+        None
+    };
+    let (data, game_dir) = match &disc {
+        Some(disc) => {
+            let data = disc.lock().map_err(|_| "disc lock poisoned".to_string())?.read_file("default.xbe").map_err(|e| format!("no default.xbe on the disc: {e}"))?;
+            (data, PathBuf::new())
+        }
+        None => {
+            let xbe_path = find_xbe(path)?;
+            let data = std::fs::read(&xbe_path).map_err(|e| format!("can't read {}: {e}", xbe_path.display()))?;
+            (data, xbe_path.parent().map(Path::to_path_buf).unwrap_or_default())
+        }
+    };
     let xbe = Xbe::parse(&data).map_err(|e| format!("not a readable XBE: {e}"))?;
     let imports = xbe.kernel_imports(&data).map_err(|e| format!("can't read the kernel imports: {e}"))?;
-    let image = xbe.map(&data).map_err(|e| format!("can't lay the XBE out: {e}"))?;
-    let game_dir = xbe_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut image = xbe.map(&data).map_err(|e| format!("can't lay the XBE out: {e}"))?;
+    // The game's DirectSound talks to an audio chip we don't have; make its "wait for the chip"
+    // loops fall straight through (see `library.rs`). `XBCL_NO_HLE=1` leaves the game untouched.
+    if std::env::var_os("XBCL_NO_HLE").is_none() {
+        for section in xbe.sections.iter().filter(|s| s.name == "DSOUND") {
+            crate::library::neutralise_device_waits(&mut image, xbe.base_addr, section.virtual_addr, section.virtual_size);
+        }
+    }
 
     // 1. The image goes at the address it was built for.
     let base = host::alloc(xbe.base_addr, image.len()).ok_or_else(|| format!("{} ({}; at 0x110000: {})", crate::ADDRESS_CLASH, host::describe(xbe.base_addr), host::describe(0x110000)))?;
@@ -497,6 +521,17 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     }
     let mut mem = HostMemory;
     xbcl_xbox::GuestMemory::write(&mut mem, base, &image);
+    // Debugging aid: `XBCL_PATCH=0x195ec4=9090;0x1234=eb` overwrites bytes of the loaded game, to
+    // find out what a game does once a particular wait is out of the way. Never used by default.
+    for patch in std::env::var("XBCL_PATCH").unwrap_or_default().split(';').filter(|p| !p.is_empty()) {
+        if let Some((at, hex)) = patch.split_once('=') {
+            let at = u32::from_str_radix(at.trim_start_matches("0x"), 16);
+            let bytes: Option<Vec<u8>> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect();
+            if let (Ok(at), Some(bytes)) = (at, bytes) {
+                xbcl_xbox::GuestMemory::write(&mut mem, at, &bytes);
+            }
+        }
+    }
 
     // 2. Memory the kernel hands out. Ordinary memory (the pool, general virtual memory) is plain
     //    process memory. Contiguous memory is the console's physical RAM as devices see it: 64 MB
@@ -504,8 +539,13 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     //    a write-combined alias games use for textures and command buffers; code mixes the two,
     //    so they are two views of the same memory (a file mapping). The first 64 KB is left alone
     //    (the real kernel keeps its own tables there).
+    // These regions are kept above 64 MB on purpose. The console's own RAM is the first 64 MB,
+    // and whatever we put there is carved out of what "contiguous memory" can use; a big game
+    // (Halo wants ~49 MB of it) can't spare that. Windows would otherwise place them anywhere,
+    // which made the same game fit on one launch and run out on the next.
     let region = |size: usize, what: &str| -> Result<(u32, u32), String> {
-        let at = host::alloc(0, size).ok_or_else(|| format!("couldn't allocate memory for {what}"))?;
+        let high = (0x0400_0000u32..0x6000_0000).step_by(0x0100_0000).find_map(|hint| host::alloc(hint, size));
+        let at = high.or_else(|| host::alloc(0, size)).ok_or_else(|| format!("couldn't allocate memory for {what}"))?;
         Ok((at, at + size as u32))
     };
     let pool = region(8 * MB, "the kernel pool")?;
@@ -549,7 +589,10 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
     for sub in ["d", "e", "c", "x", "y", "z"] {
         let _ = std::fs::create_dir_all(overlay.join(sub));
     }
-    kernel.vfs.mount('D', Some(game_dir), overlay.join("d"));
+    match disc {
+        Some(disc) => kernel.vfs.mount_disc('D', disc, overlay.join("d")),
+        None => kernel.vfs.mount('D', Some(game_dir), overlay.join("d")),
+    }
     kernel.vfs.mount('E', None, overlay.join("e"));
     for drive in ['C', 'X', 'Y', 'Z'] {
         kernel.vfs.mount(drive, None, overlay.join(drive.to_ascii_lowercase().to_string()));
@@ -760,13 +803,16 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 if REPORTING.load(Ordering::Relaxed) {
                     return;
                 }
-                let (asserted, audio) = {
+                let (asserted, audio, apu) = {
                     let mut hw = rt().peripherals.lock().unwrap_or_else(|e| e.into_inner());
                     let usb = hw.process_usb(&mut HostMemory);
-                    (usb, hw.process_audio(&mut HostMemory))
+                    (usb, hw.process_audio(&mut HostMemory), hw.process_apu())
                 };
                 if audio {
                     call_isrs(AUDIO_VECTOR);
+                }
+                if apu {
+                    call_isrs(APU_VECTOR);
                 }
                 if asserted[0] {
                     call_isrs(USB0_VECTOR);
@@ -827,6 +873,10 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
         Some(Stop::Crashed(why)) => {
             let _ = writeln!(out, "Result: {why}");
         }
+    }
+    let neutralised = crate::library::NEUTRALISED.load(Ordering::Relaxed);
+    if neutralised > 0 {
+        let _ = writeln!(out, "Library HLE: {neutralised} DirectSound wait-for-the-audio-chip loops skipped (audio is silent)");
     }
     if std::env::var_os("XBCL_DEBUG").is_some() { eprintln!("report: sampling threads"); }
     // Where is each thread right now? Pause it briefly and read its instruction pointer.
@@ -971,6 +1021,11 @@ pub fn run_xbe(path: &Path, seconds: u64, dump_frame: Option<&Path>) -> Result<S
                 let _ = writeln!(out, "  busiest: {}", hw.busiest(5).iter().map(|(a, c)| format!("{a:#x} x{c}")).collect::<Vec<_>>().join(", "));
                 for a in hw.trace.iter().take(30) {
                     let _ = writeln!(out, "  {} {:#010x} ({} byte{}) {:#x}", if a.write { "write" } else { "read " }, a.addr, a.size, if a.size == 1 { "" } else { "s" }, a.value);
+                }
+                if std::env::var_os("XBCL_APU_TRACE").is_some() {
+                    for a in &hw.apu_trace {
+                        let _ = writeln!(out, "APU {} {:#010x} {:#x}", if a.write { "w" } else { "r" }, a.addr, a.value);
+                    }
                 }
             }
         }
@@ -1389,6 +1444,12 @@ impl Device for xbcl_xbox::nv2a::Nv2a {
     fn write(&mut self, addr: u32, size: u8, value: u32) {
         xbcl_xbox::nv2a::Nv2a::write(self, addr, size, value)
     }
+    fn ram_read(&mut self, addr: u32, size: u8) -> Option<u32> {
+        host_ram_read(addr, size)
+    }
+    fn ram_write(&mut self, addr: u32, size: u8, value: u32) -> bool {
+        host_ram_write(addr, size, value)
+    }
 }
 
 impl Device for xbcl_xbox::ports::Ports {
@@ -1416,6 +1477,22 @@ impl Device for xbcl_xbox::peripherals::Peripherals {
     fn write(&mut self, addr: u32, size: u8, value: u32) {
         xbcl_xbox::peripherals::Peripherals::write(self, addr, size, value)
     }
+    fn ram_read(&mut self, addr: u32, size: u8) -> Option<u32> {
+        host_ram_read(addr, size)
+    }
+    fn ram_write(&mut self, addr: u32, size: u8, value: u32) -> bool {
+        host_ram_write(addr, size, value)
+    }
+}
+
+/// The game's own memory, for the plain side of a block copy into a device.
+fn host_ram_read(addr: u32, size: u8) -> Option<u32> {
+    let mut b = [0u8; 4];
+    xbcl_xbox::GuestMemory::read(&HostMemory, addr, &mut b[..usize::from(size)]).then(|| u32::from_le_bytes(b))
+}
+
+fn host_ram_write(addr: u32, size: u8, value: u32) -> bool {
+    xbcl_xbox::GuestMemory::write(&mut HostMemory, addr, &value.to_le_bytes()[..usize::from(size)])
 }
 
 /// The statistics and diagnostics lines the player logs once a second (and the report prints at the end).
@@ -1449,6 +1526,7 @@ fn stats_lines(rt: &Runtime) -> Vec<String> {
             lines.push(format!("distinct long command headers (count>16): {:x?}", g.long_runs));
             lines.push(format!("command stream: {} kicks, last PUT {:?}, GET reg {:#x}; {}", g.kick_count, g.last_put[0], g.reg(0x0080_0044), g.last_exec));
             lines.push(format!("gpu: {} triangles drawn ({} skipped, {} culled), {} draws, {} clears ({} depth, {} colour), target {w}x{h}", g.kelvin.triangles_drawn, g.kelvin.triangles_skipped, g.kelvin.skipped_culled, g.kelvin.draw_calls, g.kelvin.clears, g.kelvin.z_clears, g.kelvin.color_clears));
+            lines.push(format!("gpu interrupts: {}", g.interrupt_state().iter().map(|(n, v)| format!("{n}={v:#x}")).collect::<Vec<_>>().join(" ")));
         }
         if crate::control::take_sample_request() {
             let ids: Vec<(u32, u32)> = rt.native_ids.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&a, &b)| (a, b)).collect();

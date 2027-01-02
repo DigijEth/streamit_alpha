@@ -24,6 +24,15 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register}
 pub trait Device {
     fn read(&mut self, addr: u32, size: u8) -> u32;
     fn write(&mut self, addr: u32, size: u8, value: u32);
+
+    /// Ordinary memory (not the device's own), for the other side of a block copy
+    /// such as `rep movsd` into a device. `None` means "can't", and the copy is refused.
+    fn ram_read(&mut self, _addr: u32, _size: u8) -> Option<u32> {
+        None
+    }
+    fn ram_write(&mut self, _addr: u32, _size: u8, _value: u32) -> bool {
+        false
+    }
 }
 
 /// The CPU state an instruction can change.
@@ -143,6 +152,42 @@ pub fn emulate(code: &[u8], regs: &mut Regs, fault_addr: u32, dev: &mut dyn Devi
     let next = regs.eip.wrapping_add(i.len() as u32);
     let name = format!("{:?}", i.mnemonic()).to_lowercase();
     let unsupported = |why: &str| format!("{name}: {why}");
+
+    // Block copies and fills (`rep movsd`, `rep stosd`): a game uploads the audio chip's
+    // code and tables this way. The side that faulted is the device; the other is plain
+    // memory. The whole repeat is done here, in one go, rather than one fault per element.
+    if matches!(i.mnemonic(), Mnemonic::Movsb | Mnemonic::Movsw | Mnemonic::Movsd | Mnemonic::Stosb | Mnemonic::Stosw | Mnemonic::Stosd) {
+        let size = i.memory_size().size() as u8;
+        let stos = matches!(i.mnemonic(), Mnemonic::Stosb | Mnemonic::Stosw | Mnemonic::Stosd);
+        let step = if regs.eflags & 0x400 != 0 { u32::from(size).wrapping_neg() } else { u32::from(size) };
+        let (dst_is_device, src_is_device) = (regs.gp[7] == fault_addr, !stos && regs.gp[6] == fault_addr);
+        let mut count = if i.has_rep_prefix() || i.has_repne_prefix() { regs.gp[1] } else { 1 };
+        while count > 0 {
+            let (src, dst) = (regs.gp[6], regs.gp[7]);
+            let value = if stos {
+                regs.gp[0] & mask(size)
+            } else if src_is_device {
+                dev.read(src, size)
+            } else {
+                dev.ram_read(src, size).ok_or_else(|| unsupported("the memory side of the copy isn't reachable"))?
+            };
+            if dst_is_device {
+                dev.write(dst, size, value);
+            } else if !dev.ram_write(dst, size, value) {
+                return Err(unsupported("the memory side of the copy isn't reachable"));
+            }
+            regs.gp[7] = dst.wrapping_add(step);
+            if !stos {
+                regs.gp[6] = src.wrapping_add(step);
+            }
+            count -= 1;
+            if i.has_rep_prefix() || i.has_repne_prefix() {
+                regs.gp[1] = count;
+            }
+        }
+        regs.eip = next;
+        return Ok(());
+    }
 
     let mem_size = |i: &Instruction| i.memory_size().size() as u8;
     let op0_mem = i.op_kind(0) == OpKind::Memory;
@@ -349,6 +394,71 @@ mod tests {
         r.gp[0] = 0x03;
         emulate_port(&[0xE6, 0x61], &mut r, &mut d).unwrap();
         assert_eq!(d.wrote, vec![(0x61, 1, 3)]);
+    }
+
+    /// A device with a little plain memory beside it, for block-copy tests.
+    #[derive(Default)]
+    struct WithRam {
+        wrote: Vec<(u32, u8, u32)>,
+        ram: std::collections::HashMap<u32, u32>,
+    }
+    impl Device for WithRam {
+        fn read(&mut self, addr: u32, _size: u8) -> u32 {
+            addr
+        }
+        fn write(&mut self, addr: u32, size: u8, value: u32) {
+            self.wrote.push((addr, size, value));
+        }
+        fn ram_read(&mut self, addr: u32, _size: u8) -> Option<u32> {
+            self.ram.get(&addr).copied()
+        }
+        fn ram_write(&mut self, addr: u32, _size: u8, value: u32) -> bool {
+            self.ram.insert(addr, value);
+            true
+        }
+    }
+
+    #[test]
+    fn rep_movsd_into_a_device_copies_every_word_and_steps_past() {
+        let mut d = WithRam::default();
+        for (n, v) in [0xAAu32, 0xBB, 0xCC].into_iter().enumerate() {
+            d.ram.insert(0x1000 + 4 * n as u32, v);
+        }
+        let mut r = regs_at(0x5000);
+        r.gp[6] = 0x1000; // esi: plain memory
+        r.gp[7] = 0xFE83_0200; // edi: the device
+        r.gp[1] = 3; // ecx
+        emulate(&[0xF3, 0xA5], &mut r, 0xFE83_0200, &mut d).unwrap(); // rep movsd
+        assert_eq!(d.wrote, vec![(0xFE83_0200, 4, 0xAA), (0xFE83_0204, 4, 0xBB), (0xFE83_0208, 4, 0xCC)]);
+        assert_eq!((r.gp[1], r.gp[6], r.gp[7], r.eip), (0, 0x100C, 0xFE83_020C, 0x5002));
+    }
+
+    #[test]
+    fn rep_stosd_fills_a_device_and_movsd_out_of_one_reads_it() {
+        let mut d = WithRam::default();
+        let mut r = regs_at(0x5000);
+        r.gp[0] = 0x1234_5678; // eax
+        r.gp[7] = 0xFE83_0000;
+        r.gp[1] = 2;
+        emulate(&[0xF3, 0xAB], &mut r, 0xFE83_0000, &mut d).unwrap(); // rep stosd
+        assert_eq!(d.wrote, vec![(0xFE83_0000, 4, 0x1234_5678), (0xFE83_0004, 4, 0x1234_5678)]);
+        // Device on the source side: the fake device answers a read with the address itself.
+        let mut r = regs_at(0x6000);
+        r.gp[6] = 0xFE83_0010;
+        r.gp[7] = 0x2000;
+        r.gp[1] = 1;
+        emulate(&[0xF3, 0xA5], &mut r, 0xFE83_0010, &mut d).unwrap();
+        assert_eq!(d.ram[&0x2000], 0xFE83_0010);
+    }
+
+    #[test]
+    fn a_copy_whose_memory_side_is_unreachable_is_refused_not_faked() {
+        let mut d = Fake::default();
+        let mut r = regs_at(0x5000);
+        r.gp[6] = 0x1000;
+        r.gp[7] = 0xFE83_0200;
+        r.gp[1] = 1;
+        assert!(emulate(&[0xF3, 0xA5], &mut r, 0xFE83_0200, &mut d).is_err());
     }
 
     #[test]

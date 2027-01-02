@@ -26,6 +26,7 @@ pub const STATUS_SUCCESS: u32 = 0x0000_0000;
 pub const STATUS_TIMEOUT: u32 = 0x0000_0102;
 pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
+pub const STATUS_INVALID_DEVICE_REQUEST: u32 = 0xC000_0010;
 pub const STATUS_NO_MEMORY: u32 = 0xC000_0017;
 // The file functions need a few more. Values are the standard NT ones;
 // the three marked (*) are not in nxdk's short list but are universal.
@@ -134,6 +135,7 @@ pub const IMPLEMENTED: &[&str] = &[
     "NtCreateMutant",
     "NtCreateSemaphore",
     "NtDeleteFile",
+    "NtDeviceIoControlFile",
     "NtFlushBuffersFile",
     "NtFreeVirtualMemory",
     "NtOpenFile",
@@ -433,6 +435,7 @@ impl Kernel {
             "NtOpenFile" => Outcome::Return(self.nt_create_file(mem, a(0), a(1), a(2), a(3), 1, a(5))),
             "NtReadFile" => Outcome::Return(self.nt_read_file(mem, a(0), a(4), a(5), a(6), a(7))),
             "NtWriteFile" => Outcome::Return(self.nt_write_file(mem, a(0), a(4), a(5), a(6), a(7))),
+            "NtDeviceIoControlFile" => Outcome::Return(self.nt_device_io_control_file(mem, a(0), a(4), a(5), a(8), a(9))),
             "NtFlushBuffersFile" => Outcome::Return(self.nt_flush_buffers_file(mem, a(0), a(1))),
             "NtQueryVolumeInformationFile" => Outcome::Return(self.nt_query_volume_information_file(mem, a(0), a(1), a(2), a(3), a(4))),
             "NtQueryInformationFile" => Outcome::Return(self.nt_query_information_file(mem, a(0), a(1), a(2), a(3), a(4))),

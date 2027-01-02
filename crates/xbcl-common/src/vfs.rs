@@ -10,14 +10,53 @@
 //! `..` and absolute host paths are refused.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
-/// A drive: a read-only base folder and a writable overlay folder.
+use crate::xiso::Xiso;
+
+/// A disc image that can be shared: the game reads from it while a mount
+/// daemon serves the same image to other programs.
+pub type SharedDisc = Arc<Mutex<Xiso<std::fs::File>>>;
+
+/// What is under a drive's overlay: a folder on the PC, or a disc image read in place.
+#[derive(Clone)]
+enum Base {
+    Folder(PathBuf),
+    Disc(SharedDisc),
+}
+
+impl std::fmt::Debug for Base {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Base::Folder(p) => write!(f, "Folder({})", p.display()),
+            Base::Disc(_) => write!(f, "Disc(..)"),
+        }
+    }
+}
+
+/// A drive: a read-only base (folder or disc) and a writable overlay folder.
 #[derive(Debug, Clone)]
 struct Drive {
-    base: Option<PathBuf>,
+    base: Option<Base>,
     overlay: PathBuf,
+}
+
+/// What a game can learn about a file or folder without opening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// One line of a folder listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirItem {
+    pub name: String,
+    pub stat: Stat,
 }
 
 /// Why a path was refused.
@@ -62,7 +101,13 @@ impl Vfs {
     /// Mounts `base` (read-only; `None` for a drive that starts empty, like
     /// a save partition) as `letter`, with writes going to `overlay`.
     pub fn mount(&mut self, letter: char, base: Option<PathBuf>, overlay: PathBuf) {
-        self.drives.insert(letter.to_ascii_uppercase(), Drive { base, overlay });
+        self.drives.insert(letter.to_ascii_uppercase(), Drive { base: base.map(Base::Folder), overlay });
+    }
+
+    /// Mounts a disc image as `letter`. Files are read straight out of the
+    /// image (nothing is extracted); writes still go to `overlay`.
+    pub fn mount_disc(&mut self, letter: char, disc: SharedDisc, overlay: PathBuf) {
+        self.drives.insert(letter.to_ascii_uppercase(), Drive { base: Some(Base::Disc(disc)), overlay });
     }
 
     fn drive(&self, letter: char) -> Result<&Drive, VfsError> {
@@ -79,7 +124,132 @@ impl Vfs {
         if overlaid.exists() {
             return Ok(Some(overlaid));
         }
-        Ok(drive.base.as_ref().map(|b| b.join(&relative)).filter(|p| p.exists()))
+        Ok(match &drive.base {
+            Some(Base::Folder(b)) => Some(b.join(&relative)).filter(|p| p.exists()),
+            // A disc has no host path; use `stat`, `read_range` and `list` for those.
+            _ => None,
+        })
+    }
+
+    /// Size and kind of `path` as the game would see it (overlay first, then the base).
+    pub fn stat(&self, path: &str) -> Result<Option<Stat>, VfsError> {
+        let (letter, relative) = split(path)?;
+        let drive = self.drive(letter)?;
+        let of = |m: std::fs::Metadata| Stat { is_dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, modified: m.modified().ok() };
+        if let Ok(m) = std::fs::metadata(drive.overlay.join(&relative)) {
+            return Ok(Some(of(m)));
+        }
+        Ok(match &drive.base {
+            Some(Base::Folder(b)) => std::fs::metadata(b.join(&relative)).ok().map(of),
+            Some(Base::Disc(disc)) => disc.lock().ok().and_then(|mut d| d.find(&disc_path(&relative)).ok()).map(|e| Stat { is_dir: e.is_dir, size: if e.is_dir { 0 } else { u64::from(e.size) }, modified: None }),
+            None => None,
+        })
+    }
+
+    /// Reads up to `len` bytes of a file starting at `offset` (fewer at the end, none past it).
+    pub fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let (letter, relative) = split(path).map_err(to_io)?;
+        let drive = self.drive(letter).map_err(to_io)?;
+        let from_file = |file: PathBuf| -> io::Result<Vec<u8>> {
+            let mut f = std::fs::File::open(file)?;
+            f.seek(SeekFrom::Start(offset))?;
+            let mut data = Vec::new();
+            f.take(len as u64).read_to_end(&mut data)?;
+            Ok(data)
+        };
+        let overlaid = drive.overlay.join(&relative);
+        if overlaid.is_file() {
+            return from_file(overlaid);
+        }
+        match &drive.base {
+            Some(Base::Folder(b)) => from_file(b.join(&relative)),
+            Some(Base::Disc(disc)) => {
+                let mut disc = disc.lock().map_err(|_| io::Error::other("disc lock poisoned"))?;
+                let entry = disc.find(&disc_path(&relative)).map_err(disc_io)?;
+                if entry.is_dir {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "that is a folder"));
+                }
+                let mut data = vec![0u8; len.min((u64::from(entry.size)).saturating_sub(offset) as usize)];
+                let got = disc.read_file_at(&entry, offset, &mut data).map_err(disc_io)?;
+                data.truncate(got);
+                Ok(data)
+            }
+            None => Err(io::Error::new(io::ErrorKind::NotFound, path.to_string())),
+        }
+    }
+
+    /// The contents of a folder: the base's entries with the overlay's added
+    /// on top (an overlay entry hides a base entry of the same name).
+    pub fn list(&self, path: &str) -> io::Result<Vec<DirItem>> {
+        let (letter, relative) = split(path).map_err(to_io)?;
+        let drive = self.drive(letter).map_err(to_io)?;
+        let mut found: HashMap<String, DirItem> = HashMap::new();
+        let mut add = |name: String, stat: Stat| {
+            found.insert(name.to_ascii_lowercase(), DirItem { name, stat });
+        };
+        let mut any = false;
+        let mut from_folder = |dir: PathBuf, add: &mut dyn FnMut(String, Stat)| -> bool {
+            let Ok(rd) = std::fs::read_dir(dir) else { return false };
+            for e in rd.flatten() {
+                if let Ok(m) = e.metadata() {
+                    add(e.file_name().to_string_lossy().into_owned(), Stat { is_dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, modified: m.modified().ok() });
+                }
+            }
+            true
+        };
+        match &drive.base {
+            Some(Base::Folder(b)) => any |= from_folder(b.join(&relative), &mut add),
+            Some(Base::Disc(disc)) => {
+                if let Ok(entries) = disc.lock().map_err(|_| io::Error::other("disc lock poisoned"))?.read_dir(&disc_path(&relative)) {
+                    any = true;
+                    for e in entries {
+                        add(e.name, Stat { is_dir: e.is_dir, size: if e.is_dir { 0 } else { u64::from(e.size) }, modified: None });
+                    }
+                }
+            }
+            None => {}
+        }
+        any |= from_folder(drive.overlay.join(&relative), &mut add);
+        if !any {
+            return Err(io::Error::new(io::ErrorKind::NotFound, path.to_string()));
+        }
+        let mut items: Vec<DirItem> = found.into_values().collect();
+        items.sort_by_key(|i| i.name.to_ascii_lowercase());
+        Ok(items)
+    }
+
+    /// Makes sure the overlay holds a copy of `path` (for a game that wants to
+    /// write a file that only exists in the base). Does nothing if it already does.
+    pub fn materialize(&self, path: &str) -> io::Result<()> {
+        let (letter, relative) = split(path).map_err(to_io)?;
+        let drive = self.drive(letter).map_err(to_io)?;
+        let target = drive.overlay.join(&relative);
+        if target.exists() {
+            return Ok(());
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match &drive.base {
+            Some(Base::Folder(b)) => {
+                std::fs::copy(b.join(&relative), &target)?;
+            }
+            Some(Base::Disc(_)) => {
+                let mut out = std::fs::File::create(&target)?;
+                let mut at = 0u64;
+                loop {
+                    let chunk = self.read_range(path, at, 1 << 20)?;
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    out.write_all(&chunk)?;
+                    at += chunk.len() as u64;
+                }
+            }
+            None => {}
+        }
+        Ok(())
     }
 
     /// The host file a write of `path` goes to: always in the overlay.
@@ -90,9 +260,9 @@ impl Vfs {
 
     /// Reads a whole file as the game would see it.
     pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        match self.resolve_read(path).map_err(to_io)? {
-            Some(host) => std::fs::read(host),
-            None => Err(io::Error::new(io::ErrorKind::NotFound, path.to_string())),
+        match self.stat(path).map_err(to_io)? {
+            Some(s) if !s.is_dir => self.read_range(path, 0, usize::try_from(s.size).unwrap_or(usize::MAX)),
+            _ => Err(io::Error::new(io::ErrorKind::NotFound, path.to_string())),
         }
     }
 
@@ -108,12 +278,25 @@ impl Vfs {
 
     /// Whether `path` exists as the game would see it.
     pub fn exists(&self, path: &str) -> bool {
-        matches!(self.resolve_read(path), Ok(Some(_)))
+        matches!(self.stat(path), Ok(Some(_)))
     }
 }
 
 fn to_io(err: VfsError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, err.to_string())
+}
+
+/// A relative host-style path as the disc spells it (`a\b\c`).
+fn disc_path(relative: &Path) -> String {
+    relative.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("\\")
+}
+
+fn disc_io(err: crate::xiso::XisoError) -> io::Error {
+    match err {
+        crate::xiso::XisoError::NotFound(p) => io::Error::new(io::ErrorKind::NotFound, p),
+        crate::xiso::XisoError::Io(e) => e,
+        other => io::Error::new(io::ErrorKind::InvalidData, other.to_string()),
+    }
 }
 
 /// Whether `child` is inside `parent` once both are cleaned of `.` and `..`
@@ -205,5 +388,47 @@ mod tests {
         assert!(is_within(root, Path::new("/a/b/c/../d")));
         assert!(!is_within(root, Path::new("/a/b/../x")));
         assert!(!is_within(root, Path::new("/a")));
+    }
+}
+
+#[cfg(test)]
+mod disc_tests {
+    use super::*;
+    use crate::xiso::tests::tiny_disc;
+
+    /// A vfs whose D: is the tiny test disc, written out as a real file.
+    fn with_disc() -> (tempfile::TempDir, Vfs) {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("game.iso");
+        std::fs::write(&image, tiny_disc(0)).unwrap();
+        let disc = Arc::new(Mutex::new(Xiso::open_file(&image).unwrap()));
+        let mut vfs = Vfs::new();
+        vfs.mount_disc('D', disc, dir.path().join("overlay-d"));
+        (dir, vfs)
+    }
+
+    #[test]
+    fn a_disc_drive_reads_in_place() {
+        let (_dir, vfs) = with_disc();
+        assert_eq!(vfs.read(r"D:\default.xbe").unwrap(), b"XBEH");
+        assert_eq!(vfs.read_range(r"d:\MEDIA\a.txt", 1, 3).unwrap(), b"ell");
+        assert!(vfs.read_range(r"D:\media\a.txt", 99, 3).unwrap().is_empty());
+        let s = vfs.stat(r"D:\media").unwrap().unwrap();
+        assert!(s.is_dir);
+        assert_eq!(vfs.stat(r"D:\media\a.txt").unwrap().unwrap().size, 5);
+        assert!(vfs.stat(r"D:\nope").unwrap().is_none());
+        let names: Vec<_> = vfs.list(r"D:\").unwrap().into_iter().map(|i| i.name).collect();
+        assert_eq!(names, ["default.xbe", "media"]);
+    }
+
+    #[test]
+    fn writes_to_a_disc_drive_land_in_the_overlay_and_hide_the_disc_copy() {
+        let (_dir, vfs) = with_disc();
+        vfs.write(r"D:\save.dat", b"progress").unwrap();
+        vfs.materialize(r"D:\media\a.txt").unwrap();
+        vfs.write(r"D:\media\a.txt", b"changed").unwrap();
+        assert_eq!(vfs.read(r"D:\media\a.txt").unwrap(), b"changed");
+        let listed: Vec<_> = vfs.list(r"D:\").unwrap().into_iter().map(|i| i.name).collect();
+        assert!(listed.contains(&"save.dat".to_string()) && listed.contains(&"default.xbe".to_string()), "{listed:?}");
     }
 }

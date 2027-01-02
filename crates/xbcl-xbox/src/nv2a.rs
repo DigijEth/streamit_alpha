@@ -571,6 +571,13 @@ impl Nv2a {
         self.regs.get(&0x0000_0140).copied().unwrap_or(0) != 0 && self.register(PMC_INTR_0) != 0
     }
 
+    /// The interrupt registers as a list of (name, value): master enable and pending, then the display's
+    /// status and enable. For the report, when a game is waiting on an interrupt that doesn't come.
+    pub fn interrupt_state(&self) -> Vec<(&'static str, u32)> {
+        let raw = |o: u32| self.regs.get(&o).copied().unwrap_or(0);
+        vec![("PMC_INTR_EN", raw(0x140)), ("PMC_INTR", self.register(PMC_INTR_0)), ("PCRTC_INTR", raw(0x0060_0100)), ("PCRTC_EN", raw(0x0060_0140)), ("PGRAPH_INTR", raw(0x0040_0100)), ("PGRAPH_EN", raw(0x0040_0140))]
+    }
+
     /// The `n` registers touched most often, busiest first: a game stuck
     /// waiting on the chip shows up here as one register with a huge count.
     pub fn busiest(&self, n: usize) -> Vec<(u32, u64)> {

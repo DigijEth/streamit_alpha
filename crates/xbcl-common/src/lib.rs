@@ -22,6 +22,7 @@ pub mod pe;
 pub mod qcow2;
 pub mod vfs;
 pub mod xbe;
+pub mod xiso;
 
 use std::path::Path;
 

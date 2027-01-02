@@ -281,6 +281,45 @@ const PARTITIONS: [(char, u64, u64); 5] = [
     ('E', 0xABE8_0000, 0),
 ];
 
+/// `xbcl iso <disc.iso> [ls [path] | get <path> <out file>]`: look inside an
+/// Xbox disc image without extracting it. With no command, prints a summary.
+pub fn iso(args: &[String]) -> Result<String, String> {
+    use xbcl_common::xiso::Xiso;
+    let image = args.first().ok_or("usage: xbcl iso <disc.iso> [ls [path] | get <path> <out>]")?;
+    let mut disc = Xiso::open_file(Path::new(image)).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    match args.get(1).map(String::as_str) {
+        None => {
+            let files = disc.walk().map_err(|e| e.to_string())?;
+            let bytes: u64 = files.iter().filter(|(_, e)| !e.is_dir).map(|(_, e)| u64::from(e.size)).sum();
+            let _ = writeln!(out, "Xbox disc: game partition at {:#x}, {} files, {} bytes of game data", disc.partition_offset(), files.iter().filter(|(_, e)| !e.is_dir).count(), bytes);
+            let _ = writeln!(out, "has default.xbe: {}", disc.find("default.xbe").is_ok());
+        }
+        Some("ls") => {
+            for e in disc.read_dir(args.get(2).map_or("", String::as_str)).map_err(|e| e.to_string())? {
+                let _ = writeln!(out, "{:>10}  {}{}", e.size, e.name, if e.is_dir { "\\" } else { "" });
+            }
+        }
+        Some("get") => {
+            let entry = disc.find(args.get(2).ok_or("which file?")?).map_err(|e| e.to_string())?;
+            let dest = args.get(3).ok_or("write it where?")?;
+            let mut file = std::fs::File::create(dest).map_err(|e| e.to_string())?;
+            let (mut at, mut buf) = (0u64, vec![0u8; 1 << 20]);
+            loop {
+                let n = disc.read_file_at(&entry, at, &mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| e.to_string())?;
+                at += n as u64;
+            }
+            let _ = writeln!(out, "{at} bytes written");
+        }
+        Some(other) => return Err(format!("unknown iso command {other}")),
+    }
+    Ok(out)
+}
+
 /// `xbcl hdd <image.qcow2> [ls <drive> [path] | get <drive> <path> <out file>]`.
 pub fn hdd(args: &[String]) -> Result<String, String> {
     use xbcl_common::{fatx::Fatx, qcow2::Qcow2};

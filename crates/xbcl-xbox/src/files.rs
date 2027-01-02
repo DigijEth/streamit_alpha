@@ -17,12 +17,12 @@
 //! File times are reported as zero for now; nothing we've seen needs them.
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use crate::kernel::{
     Kernel, Object, STATUS_ACCESS_DENIED, STATUS_BUFFER_TOO_SMALL, STATUS_END_OF_FILE, STATUS_FILE_IS_A_DIRECTORY,
-    STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+    STATUS_INFO_LENGTH_MISMATCH, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_HANDLE, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
     STATUS_NO_MEMORY, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_PATH_NOT_FOUND, STATUS_SUCCESS,
 };
@@ -57,6 +57,7 @@ const FILE_APPEND_DATA: u32 = 0x0004;
 const FILE_STANDARD_INFORMATION: u32 = 5;
 /// A file's unique id on its volume (we hash the path; it only has to be stable and nonzero).
 const FILE_INTERNAL_INFORMATION: u32 = 6;
+const FILE_DISPOSITION_INFORMATION: u32 = 13;
 const FILE_POSITION_INFORMATION: u32 = 14;
 const FILE_END_OF_FILE_INFORMATION: u32 = 20;
 const FILE_NETWORK_OPEN_INFORMATION: u32 = 34;
@@ -264,9 +265,9 @@ impl Kernel {
             return Ok((OpenFile { path: vpath, host, pos: 0, writable: true, directory: false }, FILE_OPENED));
         }
         let vpath = self.to_vfs(path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
-        let existing = self.vfs.resolve_read(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
-        let exists = existing.is_some();
-        let is_dir = existing.as_ref().is_some_and(|p| p.is_dir());
+        let found = self.vfs.stat(&vpath).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND)?;
+        let exists = found.is_some();
+        let is_dir = found.is_some_and(|s| s.is_dir);
 
         // Directories: we can hand out a handle to one (games open the disc
         // root to check it's there) but not read it like a file.
@@ -277,7 +278,7 @@ impl Kernel {
             if !matches!(disposition, FILE_OPEN | FILE_OPEN_IF) {
                 return Err(STATUS_OBJECT_NAME_COLLISION);
             }
-            let host = existing.unwrap_or_default();
+            let host = self.host_for(&vpath);
             return Ok((OpenFile { path: vpath, host, pos: 0, writable: false, directory: true }, FILE_OPENED));
         }
         if exists && options & FILE_DIRECTORY_FILE != 0 {
@@ -320,19 +321,30 @@ impl Kernel {
             if create || truncate {
                 self.vfs.write(&vpath, b"").map_err(|_| STATUS_ACCESS_DENIED)?;
             } else if !overlay.exists() {
-                // Copy-on-write: the original in the game folder stays exactly as it was.
+                // Copy-on-write: the original in the game folder (or on the disc) stays exactly as it was.
                 if let Some(parent) = overlay.parent() {
                     fs::create_dir_all(parent).map_err(|_| STATUS_ACCESS_DENIED)?;
                 }
-                if let Some(base) = &existing {
-                    fs::copy(base, &overlay).map_err(|_| STATUS_ACCESS_DENIED)?;
+                if exists {
+                    self.vfs.materialize(&vpath).map_err(|_| STATUS_ACCESS_DENIED)?;
                 }
             }
             overlay
         } else {
-            existing.unwrap_or_default()
+            self.host_for(&vpath)
         };
         Ok((OpenFile { path: vpath, host, pos: 0, writable, directory: false }, information))
+    }
+
+    /// The PC file behind a path, for a handle to remember: the game folder's (or the overlay's)
+    /// file when there is one. A file that lives only on a disc image has no PC file, so this
+    /// gives the overlay path it *would* have, which also keeps the handle's identity stable.
+    /// Reads never trust this path alone; they go through [`Vfs::read_range`](xbcl_common::vfs::Vfs).
+    fn host_for(&self, vpath: &str) -> PathBuf {
+        match self.vfs.resolve_read(vpath) {
+            Ok(Some(host)) => host,
+            _ => self.vfs.resolve_write(vpath).unwrap_or_default(),
+        }
     }
 
     /// A new file's folder must already exist. A drive root always does.
@@ -348,8 +360,8 @@ impl Kernel {
     // -----------------------------------------------------------------------
 
     pub(crate) fn nt_read_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, buffer: u32, length: u32, offset_ptr: u32) -> u32 {
-        let (host, pos, directory) = match self.handles.get(handle) {
-            Ok(Object::File(f)) => (f.host.clone(), f.pos, f.directory),
+        let (path, pos, directory) = match self.handles.get(handle) {
+            Ok(Object::File(f)) => (f.path.clone(), f.pos, f.directory),
             _ => return STATUS_INVALID_HANDLE,
         };
         if directory {
@@ -359,13 +371,10 @@ impl Kernel {
             Ok(offset) => offset.unwrap_or(pos),
             Err(status) => return fail(mem, iosb, status),
         };
-        let mut data = Vec::new();
-        let read = fs::File::open(&host)
-            .and_then(|mut f| f.seek(SeekFrom::Start(start)).map(|_| f))
-            .and_then(|f| f.take(u64::from(length.min(MAX_IO))).read_to_end(&mut data));
-        if read.is_err() {
+        // Through the file layer, so a file read from a game folder, the overlay or a disc image all work.
+        let Ok(data) = self.vfs.read_range(&path, start, length.min(MAX_IO) as usize) else {
             return fail(mem, iosb, STATUS_OBJECT_NAME_NOT_FOUND);
-        }
+        };
         if !data.is_empty() && !mem.write(buffer, &data) {
             return fail(mem, iosb, STATUS_INVALID_PARAMETER);
         }
@@ -414,6 +423,41 @@ impl Kernel {
             f.pos = end;
         }
         write_iosb(mem, iosb, STATUS_SUCCESS, data.len() as u32);
+        STATUS_SUCCESS
+    }
+
+    /// `NtDeviceIoControlFile`: a game asking a device something. Only the questions every disc or
+    /// disk answers are handled; the rest report "not supported" and show up in the failed-call
+    /// list with their control code, so the next one to write is never a guess.
+    pub(crate) fn nt_device_io_control_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, code: u32, out: u32, out_len: u32) -> u32 {
+        if !matches!(self.handles.get(handle), Ok(Object::File(_))) {
+            return STATUS_INVALID_HANDLE;
+        }
+        // DISK_GEOMETRY: cylinders (i64), media type, tracks per cylinder, sectors per track, bytes per sector.
+        let geometry = |cylinders: u64, media: u32, tracks: u32, sectors: u32, bytes: u32| {
+            let mut b = Vec::with_capacity(24);
+            b.extend_from_slice(&cylinders.to_le_bytes());
+            for v in [media, tracks, sectors, bytes] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b
+        };
+        let answer: Vec<u8> = match code {
+            // IOCTL_CDROM_CHECK_VERIFY: "is there a disc?" Yes, there always is.
+            0x0002_4800 => Vec::new(),
+            // IOCTL_DISK_GET_DRIVE_GEOMETRY (hard disk; 512-byte sectors; fixed media = 12).
+            0x0007_0000 => geometry(0x4_0000, 12, 1, 63, 512),
+            // IOCTL_CDROM_GET_DRIVE_GEOMETRY (a DVD: 2048-byte sectors; removable media = 11).
+            0x0002_4000 => geometry(0x2_0000, 11, 1, 1, 2048),
+            _ => return fail(mem, iosb, STATUS_INVALID_DEVICE_REQUEST),
+        };
+        if (out_len as usize) < answer.len() {
+            return fail(mem, iosb, STATUS_BUFFER_TOO_SMALL);
+        }
+        if !answer.is_empty() && !mem.write(out, &answer) {
+            return fail(mem, iosb, STATUS_INVALID_PARAMETER);
+        }
+        write_iosb(mem, iosb, STATUS_SUCCESS, answer.len() as u32);
         STATUS_SUCCESS
     }
 
@@ -478,11 +522,11 @@ impl Kernel {
     }
 
     pub(crate) fn nt_query_information_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, info: u32, length: u32, class: u32) -> u32 {
-        let (host, pos, directory) = match self.handles.get(handle) {
-            Ok(Object::File(f)) => (f.host.clone(), f.pos, f.directory),
+        let (host, path, pos, directory) = match self.handles.get(handle) {
+            Ok(Object::File(f)) => (f.host.clone(), f.path.clone(), f.pos, f.directory),
             _ => return STATUS_INVALID_HANDLE,
         };
-        let size = if directory { 0 } else { fs::metadata(&host).map(|m| m.len()).unwrap_or(0) };
+        let size = if directory { 0 } else { self.vfs.stat(&path).ok().flatten().map_or(0, |s| s.size) };
         let (needed, bytes) = match class {
             FILE_STANDARD_INFORMATION => {
                 let mut b = vec![0u8; STANDARD_INFO_LEN as usize];
@@ -513,8 +557,8 @@ impl Kernel {
     }
 
     pub(crate) fn nt_set_information_file(&mut self, mem: &mut dyn GuestMemory, handle: u32, iosb: u32, info: u32, length: u32, class: u32) -> u32 {
-        let (host, writable, directory) = match self.handles.get(handle) {
-            Ok(Object::File(f)) => (f.host.clone(), f.writable, f.directory),
+        let (host, path, writable, directory) = match self.handles.get(handle) {
+            Ok(Object::File(f)) => (f.host.clone(), f.path.clone(), f.writable, f.directory),
             _ => return STATUS_INVALID_HANDLE,
         };
         if length < 8 && matches!(class, FILE_POSITION_INFORMATION | FILE_END_OF_FILE_INFORMATION) {
@@ -525,6 +569,27 @@ impl Kernel {
                 let Some(new_pos) = mem.read_u64(info) else { return fail(mem, iosb, STATUS_INVALID_PARAMETER) };
                 if let Ok(Object::File(f)) = self.handles.get_mut(handle) {
                     f.pos = new_pos;
+                }
+            }
+            // "Delete this file when it's closed". Only ever the overlay's copy: the game folder
+            // or disc is read-only, so a file that lives only there refuses with access denied.
+            // We have no per-handle open file, so it goes now; a later read of it would fail, but a
+            // game that marks a file for deletion is done with it.
+            FILE_DISPOSITION_INFORMATION => {
+                let mut flag = [0u8; 1];
+                if !mem.read(info, &mut flag) {
+                    return fail(mem, iosb, STATUS_INVALID_PARAMETER);
+                }
+                if flag[0] != 0 {
+                    let overlay = self.vfs.resolve_write(&path).map_err(|_| STATUS_OBJECT_PATH_NOT_FOUND);
+                    let Ok(overlay) = overlay else { return fail(mem, iosb, STATUS_OBJECT_PATH_NOT_FOUND) };
+                    if !overlay.exists() {
+                        return fail(mem, iosb, STATUS_ACCESS_DENIED);
+                    }
+                    let gone = if overlay.is_dir() { fs::remove_dir(&overlay) } else { fs::remove_file(&overlay) };
+                    if gone.is_err() {
+                        return fail(mem, iosb, STATUS_ACCESS_DENIED);
+                    }
                 }
             }
             FILE_END_OF_FILE_INFORMATION => {
@@ -551,13 +616,12 @@ impl Kernel {
             Err(status) => return status,
         };
         let Ok(vpath) = self.to_vfs(&path) else { return STATUS_OBJECT_PATH_NOT_FOUND };
-        let host = match self.vfs.resolve_read(&vpath) {
-            Ok(Some(host)) => host,
+        let found = match self.vfs.stat(&vpath) {
+            Ok(Some(found)) => found,
             Ok(None) => return STATUS_OBJECT_NAME_NOT_FOUND,
             Err(_) => return STATUS_OBJECT_PATH_NOT_FOUND,
         };
-        let directory = host.is_dir();
-        let size = if directory { 0 } else { fs::metadata(&host).map(|m| m.len()).unwrap_or(0) };
+        let (directory, size) = (found.is_dir, found.size);
         if mem.write(out, &network_open_info(size, directory)) {
             STATUS_SUCCESS
         } else {

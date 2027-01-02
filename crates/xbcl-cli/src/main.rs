@@ -21,6 +21,13 @@ fn main() {
                 std::process::exit(1);
             }
         },
+        Some("iso") => match xbcl_cli::iso(&args[1..]) {
+            Ok(text) => print!("{text}"),
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        },
         // Not in the usage text on purpose. If you know, you know.
         Some("xyzzy") => println!("A hollow voice says \"Plugh.\""),
         _ => {
