@@ -249,6 +249,19 @@ impl Nv2a {
         if aligned == 0x0060_0800 && !self.display_starts.contains(&value) && self.display_starts.len() < 16 {
             self.display_starts.push(value);
         }
+        // `XBCL_GPU_LOG=<file>` records the writes to the FIFO and command-processor registers in order.
+        static GPU_LOG: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        static GPU_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if (0x2000..0x4000).contains(&aligned) || (USER_BASE..USER_END).contains(&aligned) {
+            if let Some(path) = GPU_LOG.get_or_init(|| std::env::var_os("XBCL_GPU_LOG").map(Into::into)) {
+                if GPU_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 30_000 {
+                    use std::io::Write;
+                    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                        let _ = writeln!(f, "w {aligned:#x} {value:#x}");
+                    }
+                }
+            }
+        }
         let old = self.regs.get(&aligned).copied().unwrap_or(0);
         if aligned == PGRAPH_INCREMENT {
             // The game says the display has taken a picture: advance the read index (bit 1 is the 3D one).
@@ -274,6 +287,19 @@ impl Nv2a {
         // (+0x44) to catch up. For now the chip "executes" a buffer by taking it
         // in instantly: GET jumps to PUT. Real command execution comes next, and
         // will read the buffer between the old GET and the new PUT.
+        // The FIFO's own copy of the pusher position (PFIFO CACHE1 DMA_PUT / DMA_GET). Halo's Direct3D
+        // resets them to 0 when it re-creates the device, then plants a jump to the new buffer at address
+        // 0 and kicks: so the channel's GET has to go back to 0 and whatever was pending is dropped.
+        if aligned == 0x3244 || aligned == 0x3240 {
+            let channel = self.regs.get(&0x3204).copied().unwrap_or(0) & 0x1F;
+            if aligned == 0x3244 {
+                self.regs.insert(USER_BASE + (channel << 16) + USER_DMA_GET, value);
+                self.kicks.retain(|k| k.channel != channel);
+                self.flip_stalled = false;
+                self.nop_stalled = false;
+                self.channel_started[channel as usize] = true;
+            }
+        }
         // A game that writes GET itself is pointing the command processor at a new buffer (Halo does this
         // to move from its start-up buffer to the real one): whatever was waiting to run is dropped.
         if (USER_BASE..USER_END).contains(&aligned) && aligned & 0xFFFF == USER_DMA_GET {
